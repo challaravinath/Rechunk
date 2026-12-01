@@ -17,15 +17,15 @@ How a chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.md
 
 ## Benchmarks
 
-None of these runs scores answer quality. The new runs use a counter in place of an embedding model, so the times are the pipeline and the store.
+None of these runs scores answer quality. The new runs use a counter in place of an embedding model, so the times are the pipeline and the store. Each percent says what it measures, so a dedup figure, an erasure figure, and a PII recall figure stay distinct.
 
 | Industry | Dataset and report | Before Rechunk | After Rechunk | Limits and notes |
 | --- | --- | --- | --- | --- |
-| Docs / Knowledge bases | [dotnet/docs (400 files, 3 stores)](docs/benchmarks/docs-stores.md) | 8,026 chunks embedded | 6,543 embedded, 1,483 skipped (18.5%), same counts on SQLite, Redis, and SQL Server | Counter embedder. SQL Server writes one row at a time, so it is slower. |
-| Docs / Knowledge bases | [dotnet/docs (second commit)](docs/benchmarks/docs-stores.md) | 8,026 re-embedded, 0 orphan ids | 9 embedded, 8,017 unchanged skipped, 9 exact orphan ids returned in 314 ms | SQLite. Same 400 files, 3 weeks later. |
-| P&C Insurance | [GNOTHEIA v2 (2,305 claims)](docs/benchmarks/insurance.md) | 25,341 documents embedded, no claimant erasure | 2 exact skips. Erasing all 100 claimants removed all 27,644 stored chunks, 0 leftover, 100 verified receipts | Synthetic placeholder names, not a PII detection test. |
-| Healthcare | [Synthea 10K (400 patients)](docs/benchmarks/healthcare.md) | 20,752 chunks embedded, no patient erasure | Access reports 5.15 ms median. Erasing all 400 patients removed all 20,752 chunks, 0 leftover, 400 verified receipts | Built-in rules found 0 PII. Synthea uses 999- SSNs, and the rules do not detect names or streets. |
-| Finance | [Gretel English (26,019 docs)](docs/benchmarks/finance.md) | 118,965 labeled PII spans stored as written | 6,528 spans caught by built-in rules: 94% of emails, 94% of IBANs, 88% of SSNs | Names, companies, and streets need a detector of your own. 5,164 email findings were not on a labeled span. |
+| Docs / Knowledge bases | [dotnet/docs (400 files, 3 stores)](docs/benchmarks/docs-stores.md) | 8,026 chunks embedded | **18.5% fewer embeds** (6,543 embedded, 1,483 skipped), identical across SQLite, Redis, and SQL Server | Counter embedder. SQL Server commits one row at a time, so that row is slower than Redis or SQLite. |
+| Docs / Knowledge bases | [dotnet/docs (second commit)](docs/benchmarks/docs-stores.md) | 8,026 re-embedded, 0 orphan ids | **99.9% fewer embeds** (9 embedded, 8,017 unchanged skipped) and **100% of orphan ids returned** (9 of 9) in 314 ms | SQLite. Same 400 files, 3 weeks later. The 8,017 are chunks the second commit left unchanged. |
+| P&C Insurance | [GNOTHEIA v2 (2,305 claims)](docs/benchmarks/insurance.md) | 25,341 documents embedded, no claimant erasure | **100% claimant erasure** (27,644 / 27,644 chunks removed, 0% leftover, 100 / 100 verified receipts). Dedup on these synthetic claims: **0.0% dedup** (2 exact skips). | Synthetic placeholder names (`SYN-Given-16 SYN-Family-94`). This run checks erasure and the two exact skips. |
+| Healthcare | [Synthea 10K (400 patients)](docs/benchmarks/healthcare.md) | 20,752 chunks embedded, no patient erasure | **100% patient erasure** (20,752 / 20,752 chunks removed, 0% leftover, 400 / 400 verified receipts). Access reports 5.15 ms median. Built-in PII on this slice: **0% built-in PII**. | Synthea uses 999- SSNs, and the built-in rules do not detect names or streets. |
+| Finance | [Gretel English (26,019 docs)](docs/benchmarks/finance.md) | 118,965 labeled PII spans stored as written | Built-in PII caught **94.2% of emails** (2,411 / 2,559), **94.4% of IBANs** (740 / 784), and **87.6% of SSNs** (591 / 675). **5.5% of all 118,965 spans** combined, because names, companies, and streets need a custom or NER detector. | 5,164 of 7,737 email findings were not on a labeled span. I did not score those by hand. |
 
 Every run above is reproducible with [benchmarks/Rechunk.RealData](benchmarks/Rechunk.RealData) against pinned public downloads (SHA-256 verified, no datasets committed).
 
@@ -39,12 +39,13 @@ Made up text is in [docs/benchmarks/synthetic.md](docs/benchmarks/synthetic.md).
 dotnet add package Rechunk
 dotnet add package Rechunk.Storage.Sqlite
 dotnet add package Rechunk.Storage.Redis
+dotnet add package Rechunk.Storage.SqlServer
 dotnet add package Rechunk.VectorData
 dotnet add package Rechunk.SemanticKernel
 dotnet add package Rechunk.Keys.AzureKeyVault
 ```
 
-Version 0.3.0 is the current set of packages. They are published when the v0.3.0 tag is pushed. The API can still change before 1.0. Rechunk.Extensions.AI is not published. Rechunk.Storage.SqlServer is planned for 0.4.0 and is not on NuGet yet, so it is not in the commands above. With a key provider, 0.3.0 can report and erase what a scope holds about one person. The erase returns a signed receipt.
+Version 0.4.0 is the current set of packages. They are published when the v0.4.0 tag is pushed. The API can still change before 1.0. Rechunk.Extensions.AI is not published. Rechunk.Storage.SqlServer is included in 0.4.0. With a key provider, a scope can report and erase what it holds about one person. The erase returns a signed receipt.
 
 ## Quick start
 
@@ -73,7 +74,7 @@ Console.WriteLine(report.UniqueCount);
 | Rechunk.VectorData | Batched upserts and scoped deletes for a VectorData collection. |
 | Rechunk.SemanticKernel | Register Rechunk on a Semantic Kernel builder. |
 | Rechunk.Keys.AzureKeyVault | Wrap scope keys with a key that stays in Azure Key Vault. |
-| Rechunk.Storage.SqlServer | Fingerprints, revisions, audit, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. Planned for 0.4.0, not on NuGet yet. |
+| Rechunk.Storage.SqlServer | Fingerprints, revisions, audit, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. Included in 0.4.0. |
 
 ## Repository layout
 
@@ -82,7 +83,7 @@ src/
   Rechunk.Core/                  Pipeline, dedup, revisions, PII, subject index, audit, DLQ
   Rechunk.Storage.Sqlite/        SQLite store for single-node persistence
   Rechunk.Storage.Redis/         Redis store for shared multi-worker state
-  Rechunk.Storage.SqlServer/     SQL Server and Azure SQL store (planned for 0.4.0)
+  Rechunk.Storage.SqlServer/     SQL Server and Azure SQL store
   Rechunk.Keys.AzureKeyVault/    Azure Key Vault scope-key wrapping
   Rechunk.Extensions.VectorData/ VectorData batched upserts and scoped deletes
   Rechunk.SemanticKernel/        Semantic Kernel DI integration
@@ -101,11 +102,11 @@ docs/
 
 ## Docs
 
-[How it works](docs/how-it-works.md), [stages](docs/stages.md), [shared store](docs/shared-store.md), [revisions](docs/revisions.md), [languages](docs/languages.md), [audit, PII and erasure](docs/audit-pii-erasure.md), [threat model](docs/threat-model.md).
+[How it works](docs/how-it-works.md), [stages](docs/stages.md), [shared store](docs/shared-store.md), [SQL Server and Azure SQL](docs/sqlserver.md), [revisions](docs/revisions.md), [languages](docs/languages.md), [audit, PII and erasure](docs/audit-pii-erasure.md), [threat model](docs/threat-model.md).
 
 ## Roadmap
 
-0.3.0 is shipped. Next is SQL Server. Lease renewal and the rest are later.
+0.4.0 is shipped (SQL Server and Azure SQL parity, .NET 8 and .NET 10 multi-targeting, and reproducible public-data benchmarks). Next is 0.5.0: lease renewal, concurrent near-duplicate behavior, and atomic erasure.
 
 The list is in [ROADMAP.md](ROADMAP.md).
 

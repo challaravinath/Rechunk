@@ -222,7 +222,7 @@ Erasing does not touch your source documents, the chunker's output, or the embed
 
 ## Status
 
-Version 0.3.0 is the current set of packages. They are published when the v0.3.0 tag is pushed. The API can still change before 1.0. Keyed ids are in [keyed-ids.md](keyed-ids.md).
+Version 0.4.0 is the current set of packages. They are published when the v0.4.0 tag is pushed. The API can still change before 1.0. Keyed ids are in [keyed-ids.md](keyed-ids.md). Setup for SQL Server is in [sqlserver.md](sqlserver.md).
 
 What works today:
 
@@ -260,8 +260,7 @@ What is still unfinished:
 | Rechunk.Extensions.AI | You want a wrapper over `IEmbeddingGenerator`. Today it forwards every text to the inner generator. It does not skip duplicates yet. |
 | Rechunk.SemanticKernel | You want Rechunk registered on a Semantic Kernel builder. That registration is all it does today. |
 | Rechunk.Keys.AzureKeyVault | You want to wrap scope keys with a key that stays in Azure Key Vault. |
-
-`Rechunk.Storage.SqlServer` keeps fingerprints, revisions, the audit log, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. It is planned for 0.4.0 and is not on NuGet yet. The script DBAs can run is [sqlserver-schema.sql](sqlserver-schema.sql).
+| Rechunk.Storage.SqlServer | Fingerprints, revisions, the audit log, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. Included in 0.4.0. See [sqlserver.md](sqlserver.md). |
 
 ## Limits
 

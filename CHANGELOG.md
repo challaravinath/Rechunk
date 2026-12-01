@@ -4,14 +4,16 @@ All notable changes to Rechunk are listed here.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-01
+
 ### SQL Server
 `Rechunk.Storage.SqlServer` stores fingerprints, document revisions, the audit log and its outbox, dead letters, the subject index, and wrapped scope keys in SQL Server or Azure SQL. Tables are created in the `rechunk` schema unless you set another name, or you turn creation off and run docs/sqlserver-schema.sql yourself. `AddRechunkSqlServer` registers all six stores. `AddSqlServerFingerprints`, `AddSqlServerRevisions`, `AddSqlServerDeadLetters`, `AddSqlServerAudit`, `AddSqlServerSubjects` and `AddSqlServerWrappedKeys` each replace only their own store. The tables do not use foreign keys, so any one of them can sit next to SQLite, Redis or memory. The subject index stores keyed ids, not the values they were made from, and erase by subject still returns a signed receipt.
 
 ### .NET 8 and .NET 10
-The packages build for net8.0 and net10.0.
+The libraries and the tests build for net8.0 and net10.0.
 
 ### Public data benchmarks
-`benchmarks/Rechunk.RealData` can download pinned public sets and print Before Rechunk and After Rechunk counts for docs, healthcare, finance, and insurance. The files stay in the temp folder. See docs/benchmarks/.
+`benchmarks/Rechunk.RealData` downloads pinned public sets and prints Before Rechunk and After Rechunk counts for docs, healthcare, finance, and insurance. The files stay in the temp folder. The write-ups are in docs/benchmarks/.
 
 ## 0.3.0 (2026-11-24)
 

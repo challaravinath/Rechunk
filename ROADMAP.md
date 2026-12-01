@@ -37,25 +37,27 @@ Keyed chunk ids when a provider is set, wrapped scope keys in SQLite, an opt-in 
 ### 0.3.0
 A subject index of keyed ids, an access report of counts, sources and dates, and erase by subject with a signed receipt. Near copies that point at an erased chunk are removed from Rechunk's stores. The receipt does not delete vectors in the caller's store. Scopes with no key provider stay as they were in 0.2. See CHANGELOG.md.
 
+### 0.4.0
+SQL Server and Azure SQL parity in `Rechunk.Storage.SqlServer`: fingerprints, revisions, the audit log, dead letters, the subject index, and wrapped scope keys. The libraries and the tests build for .NET 8 and .NET 10. Reproducible public-data and compliance benchmarks are in `benchmarks/Rechunk.RealData`, with the write-ups in `docs/benchmarks/`. See CHANGELOG.md.
+
 ## Planned
 
-### 0.4.0 SQL Server and Azure SQL
-- Rechunk.Storage.SqlServer for every store: fingerprints, revisions, audit and dead letters.
-- Erasure that deletes the vector, its fingerprints and its lineage and writes the receipt in one transaction.
+### 0.5.0 Lease renewal and erasure
 - Lease renewal for long embedding jobs.
-- Clear, documented behavior when two workers see near copies at the same time.
+- Concurrent near-duplicate behavior tested and documented across stores.
+- Atomic erasure across the vector, its fingerprints, its lineage, and the receipt.
 
-### 0.5.0 Proof and quality
+### 0.6.0 Proof and quality
 - Fault injection and property tests for claims, leases and erasure, with published results.
 - An answer quality benchmark, so dedup and masking never quietly hurt retrieval.
 - Design notes on the main trade-offs.
 - XML docs on the whole public API.
 
-### 0.6.0 More stores and retention
+### 0.7.0 More stores and retention
 - Sinks for Azure AI Search, pgvector and Qdrant, each with a test that checks a deleted vector is really gone.
 - Retention by purpose: every chunk carries a purpose and an expiry, and a sweeper erases expired chunks with receipts.
 
-### 0.7.0 Beyond .NET
+### 0.8.0 Beyond .NET
 - A service mode with HTTP in front of the same core.
 - A Python SDK, and adapters for LangChain and LlamaIndex ingestion.
 - A small webhook API so privacy request tools can call Rechunk for the AI memory part of a request.
