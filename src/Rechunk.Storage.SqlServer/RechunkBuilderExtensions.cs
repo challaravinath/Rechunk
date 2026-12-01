@@ -6,8 +6,8 @@ namespace Rechunk.Storage.SqlServer;
 public static class RechunkBuilderExtensions
 {
     /// <summary>
-    /// Keeps fingerprints and document revisions in SQL Server or Azure SQL. Dead letters, the audit log and the
-    /// subject index stay on whatever store was registered before this, or on the in memory defaults.
+    /// Keeps fingerprints, document revisions, dead letters, the audit log, the subject index and wrapped scope keys
+    /// in SQL Server or Azure SQL.
     /// </summary>
     public static IRechunkBuilder AddRechunkSqlServer(this IRechunkBuilder builder, string connectionString)
     {
@@ -26,6 +26,10 @@ public static class RechunkBuilderExtensions
         builder.Services.AddSingleton(options);
         builder.AddSqlServerFingerprints(options);
         builder.AddSqlServerRevisions(options);
+        builder.AddSqlServerDeadLetters(options);
+        builder.AddSqlServerAudit(options);
+        builder.AddSqlServerSubjects(options);
+        builder.AddSqlServerWrappedKeys(options);
         return builder;
     }
 
@@ -49,6 +53,43 @@ public static class RechunkBuilderExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(options);
         builder.Services.Replace(ServiceDescriptor.Singleton<IRevisionStore>(_ => new SqlServerRevisionStore(options)));
+        return builder;
+    }
+
+    /// <summary>Dead letters only. The other stores can stay where they are.</summary>
+    public static IRechunkBuilder AddSqlServerDeadLetters(this IRechunkBuilder builder, SqlServerStorageOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(options);
+        builder.Services.Replace(ServiceDescriptor.Singleton<IDeadLetterStore>(_ => new SqlServerDeadLetterStore(options)));
+        return builder;
+    }
+
+    /// <summary>The audit log and the outbox. A failed append can be kept and sent again.</summary>
+    public static IRechunkBuilder AddSqlServerAudit(this IRechunkBuilder builder, SqlServerStorageOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(options);
+        builder.Services.Replace(ServiceDescriptor.Singleton<IAuditLog>(_ => new SqlServerAuditLog(options)));
+        builder.Services.Replace(ServiceDescriptor.Singleton<IAuditOutbox>(_ => new SqlServerAuditOutbox(options)));
+        return builder;
+    }
+
+    /// <summary>Subject links only. The value a subject id was made from is not stored.</summary>
+    public static IRechunkBuilder AddSqlServerSubjects(this IRechunkBuilder builder, SqlServerStorageOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(options);
+        builder.Services.Replace(ServiceDescriptor.Singleton<ISubjectIndex>(_ => new SqlServerSubjectIndex(options)));
+        return builder;
+    }
+
+    /// <summary>Wrapped scope keys only. The wrapping key is not stored.</summary>
+    public static IRechunkBuilder AddSqlServerWrappedKeys(this IRechunkBuilder builder, SqlServerStorageOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(options);
+        builder.Services.Replace(ServiceDescriptor.Singleton<IWrappedKeyStore>(_ => new SqlServerWrappedKeyStore(options)));
         return builder;
     }
 }

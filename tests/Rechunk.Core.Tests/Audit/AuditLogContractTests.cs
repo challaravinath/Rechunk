@@ -1,5 +1,6 @@
 using Rechunk.Core.Tests.Store;
 using Rechunk.Storage.Redis;
+using Rechunk.Storage.SqlServer;
 using Rechunk.Storage.Sqlite;
 using Xunit;
 
@@ -58,4 +59,31 @@ public sealed class RedisAuditLogTests : AuditLogContract
     protected override IAuditOutbox CreateOutbox() => new RedisAuditOutbox(Env.Redis, new RedisStorageOptions { KeyPrefix = Env.Prefix });
 
     public override void Dispose() => _redis?.Dispose();
+}
+
+public sealed class SqlServerAuditLogTests : AuditLogContract
+{
+    private readonly Lazy<SqlServerTestEnvironment> _sql = new(() => new SqlServerTestEnvironment());
+
+    protected override IAuditLog CreateLog() => new SqlServerAuditLog(_sql.Value.Options);
+
+    protected override IAuditOutbox CreateOutbox() => new SqlServerAuditOutbox(_sql.Value.Options);
+
+    public override void Dispose()
+    {
+        if (_sql.IsValueCreated)
+        {
+            _sql.Value.Dispose();
+        }
+    }
+
+    [SkippableFact]
+    public async Task Two_log_objects_on_one_database_see_each_others_events()
+    {
+        var options = _sql.Value.Options;
+        await new SqlServerAuditLog(options).AppendAsync(Event(chunk: "from-a"));
+        var other = new SqlServerAuditLog(options);
+
+        Assert.Equal("from-a", Assert.Single(await Query(other, new AuditQuery())).Chunk.Value);
+    }
 }

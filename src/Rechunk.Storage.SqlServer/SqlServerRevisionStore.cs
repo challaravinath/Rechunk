@@ -307,7 +307,7 @@ public sealed class SqlServerRevisionStore : IRevisionStore
             "SELECT 1 FROM " + _db.Names.DocChunk + " c WHERE c.scope = d.scope AND c.document = d.document " +
             "AND c.document_key = d.document_key AND (" +
             "(c.id_key IN (SELECT HASHBYTES('SHA2_256', value) FROM OPENJSON(@ids)) AND c.id IN (SELECT value FROM OPENJSON(@ids))) OR " +
-            "(c.target_key IN (SELECT HASHBYTES('SHA2_256', value) FROM OPENJSON(@ids)) AND c.target IN (SELECT value FROM OPENJSON(@ids)))) ORDER BY d.document");
+            "(c.target_key IN (SELECT HASHBYTES('SHA2_256', value) FROM OPENJSON(@ids)) AND c.target IN (SELECT value FROM OPENJSON(@ids))))) ORDER BY d.document");
         command.Parameters.AddWithValue("@s", scope);
         command.Parameters.AddWithValue("@after", (object?)afterDocument ?? DBNull.Value);
         command.Parameters.AddWithValue("@take", Math.Max(0, take));

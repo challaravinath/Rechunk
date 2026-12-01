@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Rechunk.Core.Tests.Store;
 using Rechunk.Storage.Redis;
+using Rechunk.Storage.SqlServer;
 using Rechunk.Storage.Sqlite;
 
 namespace Rechunk.Core.Tests;
@@ -256,7 +258,7 @@ public class SubjectIndexTests
     }
 
     public static IEnumerable<object[]> Stores() =>
-        new[] { new object[] { "memory" }, new object[] { "sqlite" }, new object[] { "redis" } };
+        new[] { new object[] { "memory" }, new object[] { "sqlite" }, new object[] { "redis" }, new object[] { "sqlserver" } };
 
     private static async Task<SubjectKey> Email(string value) =>
         SubjectIds.TryKey(SubjectKinds.Email, value, await Key("docs"))!.Value;
@@ -350,6 +352,36 @@ public class SubjectIndexTests
                 () =>
                 {
                     file.Dispose();
+                    return ValueTask.CompletedTask;
+                });
+        }
+
+        if (name == "sqlserver")
+        {
+            var env = new SqlServerTestEnvironment();
+            var index = new SqlServerSubjectIndex(env.Options);
+            var table = "[" + env.Schema + "].[subject]";
+            return new HeldIndex(
+                index,
+                async _ =>
+                {
+                    await using var connection = new SqlConnection(env.ConnectionString);
+                    await connection.OpenAsync();
+                    await using var command = connection.CreateCommand();
+                    command.CommandText = "SELECT scope + N' ' + chunk + N' ' + kind + N' ' + subject FROM " + table;
+                    await using var reader = await command.ExecuteReaderAsync();
+                    var text = new StringBuilder();
+                    while (await reader.ReadAsync())
+                    {
+                        text.Append(reader.GetString(0));
+                        text.Append('\n');
+                    }
+
+                    return text.ToString();
+                },
+                () =>
+                {
+                    env.Dispose();
                     return ValueTask.CompletedTask;
                 });
         }

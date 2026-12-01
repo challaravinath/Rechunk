@@ -14,7 +14,7 @@ This is the state of the library for the keyed-id work. It is not a promise that
 
 ## Attackers
 
-- Someone who can read the SQLite file, a backup, or a copy of that file.
+- Someone who can read the SQLite file, a SQL Server database, a backup, or a copy of that file.
 - Someone who can read the Redis keys for a scope.
 - Someone who can read the process memory of a worker.
 - A caller who loses the wrapping key, uses the wrong one, or turns keyed ids on for a scope that already has digest rows.
@@ -45,4 +45,4 @@ Without a key provider, ids, band keys, and payloads stay in the 0.1 form.
 
 ## Key handling
 
-The caller can pass a 32 byte wrapping key. The scope key is 32 random bytes, wrapped with AES-GCM, and stored if you use `SqliteWrappedKeyStore`. It is not derived from the wrapping key or from another scope. The band key and the payload key are each an HMAC of a fixed label under the scope key. Losing the wrapping key means the scope key in that file cannot be opened. With the Key Vault package, the vault key stays in the vault and the store keeps the wrapped scope key plus the vault key version. The process keeps the unwrapped scope key, and the derived band and payload keys, until it exits.
+The caller can pass a 32 byte wrapping key. The scope key is 32 random bytes, wrapped with AES-GCM, and stored if you use `SqliteWrappedKeyStore` or `SqlServerWrappedKeyStore`. It is not derived from the wrapping key or from another scope. The band key and the payload key are each an HMAC of a fixed label under the scope key. Losing the wrapping key means the scope key in that file cannot be opened. With the Key Vault package, the vault key stays in the vault and the store keeps the wrapped scope key plus the vault key version. The process keeps the unwrapped scope key, and the derived band and payload keys, until it exits.

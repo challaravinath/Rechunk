@@ -4,8 +4,8 @@ All notable changes to Rechunk are listed here.
 
 ## Unreleased
 
-### SQL Server fingerprints and revisions
-`Rechunk.Storage.SqlServer` stores exact hashes, SimHash and MinHash bands, and document revisions in SQL Server or Azure SQL. Tables are created in the `rechunk` schema unless you set another name, or you turn creation off and run docs/sqlserver-schema.sql yourself.
+### SQL Server
+`Rechunk.Storage.SqlServer` stores fingerprints, document revisions, the audit log and its outbox, dead letters, the subject index, and wrapped scope keys in SQL Server or Azure SQL. Tables are created in the `rechunk` schema unless you set another name, or you turn creation off and run docs/sqlserver-schema.sql yourself. `AddRechunkSqlServer` registers all six stores. `AddSqlServerFingerprints`, `AddSqlServerRevisions`, `AddSqlServerDeadLetters`, `AddSqlServerAudit`, `AddSqlServerSubjects` and `AddSqlServerWrappedKeys` each replace only their own store. The tables do not use foreign keys, so any one of them can sit next to SQLite, Redis or memory. The subject index stores keyed ids, not the values they were made from, and erase by subject still returns a signed receipt.
 
 ### .NET 8 and .NET 10
 The packages build for net8.0 and net10.0.

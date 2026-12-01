@@ -1,5 +1,6 @@
 using Rechunk.Core.Tests.Store;
 using Rechunk.Storage.Redis;
+using Rechunk.Storage.SqlServer;
 using Rechunk.Storage.Sqlite;
 
 namespace Rechunk.Core.Tests;
@@ -174,7 +175,7 @@ public class EraseSubjectTests
     }
 
     public static IEnumerable<object[]> Stores() =>
-        new[] { new object[] { "memory" }, new object[] { "sqlite" }, new object[] { "redis" } };
+        new[] { new object[] { "memory" }, new object[] { "sqlite" }, new object[] { "redis" }, new object[] { "sqlserver" } };
 
     private static LocalWrappedKeyProvider Keys() => new(WrappingKey.ToArray(), new InMemoryWrappedKeyStore());
 
@@ -218,6 +219,21 @@ public class EraseSubjectTests
                 () =>
                 {
                     file.Dispose();
+                    return ValueTask.CompletedTask;
+                });
+        }
+
+        if (name == "sqlserver")
+        {
+            var env = new SqlServerTestEnvironment();
+            var sql = env.Options;
+            return new Held(
+                new SqlServerSubjectIndex(sql),
+                new BackedFingerprintStore(new SqlServerFingerprintBackend(sql), options, clock),
+                new SqlServerRevisionStore(sql),
+                () =>
+                {
+                    env.Dispose();
                     return ValueTask.CompletedTask;
                 });
         }

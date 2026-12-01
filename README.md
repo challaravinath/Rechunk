@@ -55,7 +55,7 @@ Console.WriteLine(report.UniqueCount);
 | Rechunk.VectorData | Batched upserts and scoped deletes for a VectorData collection. |
 | Rechunk.SemanticKernel | Register Rechunk on a Semantic Kernel builder. |
 | Rechunk.Keys.AzureKeyVault | Wrap scope keys with a key that stays in Azure Key Vault. |
-| Rechunk.Storage.SqlServer | Fingerprints and revisions in SQL Server or Azure SQL. Planned for 0.4.0, not on NuGet yet. |
+| Rechunk.Storage.SqlServer | Fingerprints, revisions, audit, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. Planned for 0.4.0, not on NuGet yet. |
 
 ## Benchmarks
 

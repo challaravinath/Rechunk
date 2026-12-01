@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace Rechunk;
 
 /// <summary>
-/// The JSON form of an audit event, used by the SQLite and Redis logs and the outboxes. It is public so a log of your own
+/// The JSON form of an audit event, used by the SQLite, Redis and SQL Server logs and the outboxes. It is public so a log of your own
 /// can store events the same way. There is no field for chunk text, so there is nothing to leak by accident.
 /// </summary>
 public static class AuditEventJson
