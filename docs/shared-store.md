@@ -147,7 +147,7 @@ Lease times are stored as unix milliseconds. Dead letters are sorted sets scored
 
 A claim locks the exact hash row with `UPDLOCK` and `HOLDLOCK`. A revision commit takes an exclusive application lock on the document, then locks the chunk rows it changes in name order. Subject link and unlink take an exclusive application lock on that chunk. An audit append and a dead letter write lock the one row they change, so two writers of different ids do not block on a range over the whole table.
 
-The stores do not reference each other. `AddRechunkSqlServer` registers all six, and each store has its own method when you want to mix it with SQLite, Redis or memory. A connection factory is there for a connection that carries an Entra token. Transient Azure SQL errors and deadlocks are tried again.
+The stores do not reference each other. `AddRechunkSqlServer` registers all six, and each store has its own method when you want to mix it with SQLite, Redis or memory. A connection factory is there for a connection that carries an Entra token. Transient Azure SQL errors and deadlocks are tried again. Connection strings, a login that cannot create tables, and mixing stores are in [sqlserver.md](sqlserver.md).
 
 ## Limits and things to know
 
