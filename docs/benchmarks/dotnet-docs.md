@@ -186,19 +186,21 @@ After the guards the distance still barely moves the result: 2, 3, and 4 all ski
 
 ## Reproduce
 
+`benchmarks/Rechunk.RealData` builds for net8.0 and net10.0. The numbers on this page are from a net8.0 run, so the commands pass `-f net8.0`. Pass `-f net10.0` to run the same tool on .NET 10.
+
 ```
 git clone --depth 1 https://github.com/dotnet/docs.git
 git -C dotnet-docs fetch --depth 1 origin 82937f4b2a89a5a160719ada30fe4cdab947907a
 git -C dotnet-docs checkout 82937f4b2a89a5a160719ada30fe4cdab947907a
 
-dotnet run -c Release --project benchmarks/Rechunk.RealData -- dotnet-docs/docs --sample 2500 --seed 2026 --sweep
+dotnet run -c Release -f net8.0 --project benchmarks/Rechunk.RealData -- dotnet-docs/docs --sample 2500 --seed 2026 --sweep
 ```
 
 The pair lists:
 
 ```
-dotnet run -c Release --project benchmarks/Rechunk.RealData -- dotnet-docs/docs --sample 2500 --seed 2026 --pairs 10 --pairs-seed 2026
-dotnet run -c Release --project benchmarks/Rechunk.RealData -- dotnet-docs/docs --sample 2500 --seed 2026 --simhash 3 --minhash 0.80 --pairs 10 --pairs-seed 2026
+dotnet run -c Release -f net8.0 --project benchmarks/Rechunk.RealData -- dotnet-docs/docs --sample 2500 --seed 2026 --pairs 10 --pairs-seed 2026
+dotnet run -c Release -f net8.0 --project benchmarks/Rechunk.RealData -- dotnet-docs/docs --sample 2500 --seed 2026 --simhash 3 --minhash 0.80 --pairs 10 --pairs-seed 2026
 ```
 
 Any other folder of markdown works the same way. Pass the folder, and `--sample` when you do not want every file.

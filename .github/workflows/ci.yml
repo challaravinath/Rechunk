@@ -17,7 +17,12 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
-      - name: Set up .NET
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Set up .NET 10
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
@@ -28,8 +33,11 @@ jobs:
       - name: Build
         run: dotnet build -c Release --no-restore
 
-      - name: Test
-        run: dotnet test -c Release --no-build
+      - name: Test (.NET 8)
+        run: dotnet test tests/Rechunk.Core.Tests/Rechunk.Core.Tests.csproj -c Release --no-build -f net8.0
+
+      - name: Test (.NET 10)
+        run: dotnet test tests/Rechunk.Core.Tests/Rechunk.Core.Tests.csproj -c Release --no-build -f net10.0
 
       - name: Pack
         if: matrix.os == 'ubuntu-latest'
@@ -59,13 +67,23 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
-      - name: Set up .NET
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Set up .NET 10
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
 
-      - name: Test against Redis
-        run: dotnet test -c Release
+      - name: Test against Redis (.NET 8)
+        run: dotnet test tests/Rechunk.Core.Tests/Rechunk.Core.Tests.csproj -c Release -f net8.0
+        env:
+          RECHUNK_REDIS: localhost:6379
+
+      - name: Test against Redis (.NET 10)
+        run: dotnet test tests/Rechunk.Core.Tests/Rechunk.Core.Tests.csproj -c Release -f net10.0
         env:
           RECHUNK_REDIS: localhost:6379
 
@@ -89,12 +107,22 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
-      - name: Set up .NET
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Set up .NET 10
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
 
-      - name: Test against SQL Server
-        run: dotnet test -c Release
+      - name: Test against SQL Server (.NET 8)
+        run: dotnet test tests/Rechunk.Core.Tests/Rechunk.Core.Tests.csproj -c Release -f net8.0
+        env:
+          RECHUNK_SQLSERVER: Server=localhost,1433;User ID=sa;Password=Rechunk_test_123;TrustServerCertificate=True;Encrypt=True
+
+      - name: Test against SQL Server (.NET 10)
+        run: dotnet test tests/Rechunk.Core.Tests/Rechunk.Core.Tests.csproj -c Release -f net10.0
         env:
           RECHUNK_SQLSERVER: Server=localhost,1433;User ID=sa;Password=Rechunk_test_123;TrustServerCertificate=True;Encrypt=True

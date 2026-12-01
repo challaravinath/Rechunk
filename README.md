@@ -24,10 +24,9 @@ dotnet add package Rechunk.Storage.Redis
 dotnet add package Rechunk.VectorData
 dotnet add package Rechunk.SemanticKernel
 dotnet add package Rechunk.Keys.AzureKeyVault
-dotnet add package Rechunk.Storage.SqlServer
 ```
 
-Version 0.3.0 is the current set of packages. They are published when the v0.3.0 tag is pushed. The API can still change before 1.0. Rechunk.Extensions.AI is not published. With a key provider, 0.3.0 can report and erase what a scope holds about one person. The erase returns a signed receipt.
+Version 0.3.0 is the current set of packages. They are published when the v0.3.0 tag is pushed. The API can still change before 1.0. Rechunk.Extensions.AI is not published. Rechunk.Storage.SqlServer is planned for 0.4.0 and is not on NuGet yet, so it is not in the commands above. With a key provider, 0.3.0 can report and erase what a scope holds about one person. The erase returns a signed receipt.
 
 ## Quick start
 
@@ -56,7 +55,7 @@ Console.WriteLine(report.UniqueCount);
 | Rechunk.VectorData | Batched upserts and scoped deletes for a VectorData collection. |
 | Rechunk.SemanticKernel | Register Rechunk on a Semantic Kernel builder. |
 | Rechunk.Keys.AzureKeyVault | Wrap scope keys with a key that stays in Azure Key Vault. |
-| Rechunk.Storage.SqlServer | Fingerprints and revisions in SQL Server or Azure SQL. |
+| Rechunk.Storage.SqlServer | Fingerprints and revisions in SQL Server or Azure SQL. Planned for 0.4.0, not on NuGet yet. |
 
 ## Benchmarks
 
@@ -78,7 +77,7 @@ The list is in [ROADMAP.md](ROADMAP.md).
 
 ## Build
 
-You need the .NET 8 SDK (see global.json).
+You need the .NET 10 SDK (see global.json) and the .NET 8 SDK. The libraries build for .NET 8 and .NET 10, and `dotnet test` runs on both.
 
 ```
 dotnet restore
