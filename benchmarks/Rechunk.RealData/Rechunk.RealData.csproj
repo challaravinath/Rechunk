@@ -8,6 +8,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rechunk.Core\Rechunk.Core.csproj" />
+    <ProjectReference Include="..\..\src\Rechunk.Storage.Sqlite\Rechunk.Storage.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Rechunk.Storage.Redis\Rechunk.Storage.Redis.csproj" />
+    <ProjectReference Include="..\..\src\Rechunk.Storage.SqlServer\Rechunk.Storage.SqlServer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Parquet.Net" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="StackExchange.Redis" />
   </ItemGroup>
 
 </Project>
