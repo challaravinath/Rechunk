@@ -15,6 +15,24 @@ Chunkers split text. Vector stores store vectors. Neither checks a chunk before 
 
 How a chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.md).
 
+## Benchmarks
+
+None of these runs scores answer quality. The new runs use a counter in place of an embedding model, so the times are the pipeline and the store.
+
+| Industry | Dataset and report | Before Rechunk | After Rechunk | Limits and notes |
+| --- | --- | --- | --- | --- |
+| Docs / Knowledge bases | [dotnet/docs (400 files, 3 stores)](docs/benchmarks/docs-stores.md) | 8,026 chunks embedded | 6,543 embedded, 1,483 skipped (18.5%), same counts on SQLite, Redis, and SQL Server | Counter embedder. SQL Server writes one row at a time, so it is slower. |
+| Docs / Knowledge bases | [dotnet/docs (second commit)](docs/benchmarks/docs-stores.md) | 8,026 re-embedded, 0 orphan ids | 9 embedded, 8,017 unchanged skipped, 9 exact orphan ids returned in 314 ms | SQLite. Same 400 files, 3 weeks later. |
+| P&C Insurance | [GNOTHEIA v2 (2,305 claims)](docs/benchmarks/insurance.md) | 25,341 documents embedded, no claimant erasure | 2 exact skips. Erasing all 100 claimants removed all 27,644 stored chunks, 0 leftover, 100 verified receipts | Synthetic placeholder names, not a PII detection test. |
+| Healthcare | [Synthea 10K (400 patients)](docs/benchmarks/healthcare.md) | 20,752 chunks embedded, no patient erasure | Access reports 5.15 ms median. Erasing all 400 patients removed all 20,752 chunks, 0 leftover, 400 verified receipts | Built-in rules found 0 PII. Synthea uses 999- SSNs, and the rules do not detect names or streets. |
+| Finance | [Gretel English (26,019 docs)](docs/benchmarks/finance.md) | 118,965 labeled PII spans stored as written | 6,528 spans caught by built-in rules: 94% of emails, 94% of IBANs, 88% of SSNs | Names, companies, and streets need a detector of your own. 5,164 email findings were not on a labeled span. |
+
+Every run above is reproducible with [benchmarks/Rechunk.RealData](benchmarks/Rechunk.RealData) against pinned public downloads (SHA-256 verified, no datasets committed).
+
+Earlier .NET 8 baselines: [dotnet/docs, 2,500 files](docs/benchmarks/dotnet-docs.md) skipped 11,675 of 54,085 chunks (21.6%). [PAWS, 8,000 pairs](docs/benchmarks/paws.md) had precision 82.9% and recall 1.0%.
+
+Made up text is in [docs/benchmarks/synthetic.md](docs/benchmarks/synthetic.md).
+
 ## Install
 
 ```
@@ -57,13 +75,29 @@ Console.WriteLine(report.UniqueCount);
 | Rechunk.Keys.AzureKeyVault | Wrap scope keys with a key that stays in Azure Key Vault. |
 | Rechunk.Storage.SqlServer | Fingerprints, revisions, audit, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. Planned for 0.4.0, not on NuGet yet. |
 
-## Benchmarks
+## Repository layout
 
-On 2500 of 13555 files from [dotnet/docs](https://github.com/dotnet/docs) at commit `82937f4`, the defaults saw 54085 chunks and skipped 11675 embeds (21.6%) in 1136 ms, 47610 chunks per second. 11610 of those skips were exact repeats. A hand check of 20 near pairs called 16 true duplicates. That is 20 pairs, not every near pair. Notes are in [docs/benchmarks/dotnet-docs.md](docs/benchmarks/dotnet-docs.md).
-
-On 8000 labeled PAWS wiki pairs, the same defaults merged 41. Precision 82.9% is 34 of those 41, the pairs PAWS calls paraphrases. Recall 1.0% is 34 of 3536 paraphrases. It is low because those paraphrases are rewordings, not near copies. 4 of the 7 wrong merges are identical strings that PAWS labels as different. See [docs/benchmarks/paws.md](docs/benchmarks/paws.md).
-
-None of these runs scores answer quality. The docs figure is one corpus, and both sets are English. Made up text is in [docs/benchmarks/synthetic.md](docs/benchmarks/synthetic.md).
+```text
+src/
+  Rechunk.Core/                  Pipeline, dedup, revisions, PII, subject index, audit, DLQ
+  Rechunk.Storage.Sqlite/        SQLite store for single-node persistence
+  Rechunk.Storage.Redis/         Redis store for shared multi-worker state
+  Rechunk.Storage.SqlServer/     SQL Server and Azure SQL store (planned for 0.4.0)
+  Rechunk.Keys.AzureKeyVault/    Azure Key Vault scope-key wrapping
+  Rechunk.Extensions.VectorData/ VectorData batched upserts and scoped deletes
+  Rechunk.SemanticKernel/        Semantic Kernel DI integration
+  Rechunk.Extensions.AI/         Microsoft.Extensions.AI integration (not published)
+tests/
+  Rechunk.Core.Tests/            Unit, contract, Redis, and SQL Server tests (.NET 8 and .NET 10)
+benchmarks/
+  Rechunk.Benchmarks/            Microbenchmarks (BenchmarkDotNet)
+  Rechunk.RealData/              Reproducible public-data and compliance runner
+samples/
+  Sample.Console/                Minimal console ingest example
+  Sample.AzureFunction/          Azure Functions build sample
+docs/
+  benchmarks/                    Full benchmark reports, SHA-256 pins, and reproduce commands
+```
 
 ## Docs
 
