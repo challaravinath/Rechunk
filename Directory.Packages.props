@@ -5,10 +5,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Core stays on the 8.x abstractions so .NET 8 apps are not forced up -->
-    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="8.0.0" />
+    <!-- Runtime abstractions stay on 8.x, so a .NET 8 app keeps those versions. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
+    <!-- Private build package. The .NET 10 SDK audit rejects 8.0.0, and that release has no patch. -->
+    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.404" />
 
     <!-- integration packages -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="8.0.33" />

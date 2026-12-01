@@ -194,7 +194,8 @@ public sealed class RedisRevisionStore : IRevisionStore, IMigratableRevisions
     private async Task<List<EntryJson>> LoadEntries(string scope, string document)
     {
         var json = await Db.HashGetAsync(_keys.Doc(scope, document), "entries").ConfigureAwait(false);
-        return json.HasValue ? JsonSerializer.Deserialize<List<EntryJson>>(json!) ?? new List<EntryJson>() : new List<EntryJson>();
+        // RedisValue converts to string and to bytes. The cast keeps the string overload.
+        return json.HasValue ? JsonSerializer.Deserialize<List<EntryJson>>((string)json!) ?? new List<EntryJson>() : new List<EntryJson>();
     }
 
     private static int CountDoc(List<EntryJson> entries, IReadOnlyDictionary<string, string> map)

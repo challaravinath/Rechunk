@@ -4,7 +4,7 @@ This is an early hobby project, so things move around a lot. Issues and ideas ar
 
 ## Setup
 
-- .NET 8 SDK (the version in global.json)
+- .NET 10 SDK (the version in global.json) and the .NET 8 SDK. The libraries target both, and `dotnet test` runs on both.
 - `dotnet restore`, `dotnet build -c Release`, `dotnet test -c Release`
 
 Warnings are treated as errors, so a clean build is the bar.
