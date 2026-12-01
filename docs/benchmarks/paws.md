@@ -90,11 +90,13 @@ No row here scores answer quality. The sentences are English, from one labeled W
 
 ## Reproduce
 
+`benchmarks/Rechunk.RealData` builds for net8.0 and net10.0. The numbers on this page are from a net8.0 run, so the command passes `-f net8.0`. Pass `-f net10.0` to run the same tool on .NET 10.
+
 ```
 curl -L -o paws_wiki_labeled_final.tar.gz https://storage.googleapis.com/paws/english/paws_wiki_labeled_final.tar.gz
 tar -xzf paws_wiki_labeled_final.tar.gz
 
-dotnet run -c Release --project benchmarks/Rechunk.RealData -- --labeled final/test.tsv
+dotnet run -c Release -f net8.0 --project benchmarks/Rechunk.RealData -- --labeled final/test.tsv
 ```
 
 The run in this doc used the Hugging Face parquet, because the tarball URL was denied:
