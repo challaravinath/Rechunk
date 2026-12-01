@@ -208,3 +208,5 @@ Any other folder of markdown works the same way. Pass the folder, and `--sample`
 ## Source and license
 
 The sample comes from the [dotnet/docs](https://github.com/dotnet/docs) repo, which is published by Microsoft under the Creative Commons Attribution 4.0 license. No files from it are committed here; the commands above fetch them.
+
+A later run on .NET 10, with the same defaults, compares SQLite, Redis, and SQL Server and replays two commits. That write-up is in [docs-stores.md](docs-stores.md).
