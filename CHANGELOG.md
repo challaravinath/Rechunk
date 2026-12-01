@@ -10,6 +10,9 @@ All notable changes to Rechunk are listed here.
 ### .NET 8 and .NET 10
 The packages build for net8.0 and net10.0.
 
+### Public data benchmarks
+`benchmarks/Rechunk.RealData` can download pinned public sets and print Before Rechunk and After Rechunk counts for docs, healthcare, finance, and insurance. The files stay in the temp folder. See docs/benchmarks/.
+
 ## 0.3.0 (2026-11-24)
 
 Subject index, an access report, and erase by subject with a signed receipt. A scope with no key provider stays as it was in 0.2. See docs/how-it-works.md.
