@@ -1,5 +1,8 @@
 -- Run this yourself when CreateTables is false. The default schema name is rechunk.
--- It is safe to run more than once. Audit, dead letters and the subject index are not in this script.
+-- It is safe to run more than once. It does not create foreign keys.
+-- Long ids are stored in full and indexed by a SHA-256 of the text, because a SQL index key cannot hold them.
+-- Text columns for the subject index, wrapped keys, audit log and dead letters use Latin1_General_BIN2,
+-- so equality and ordering match an ordinal comparison.
 
 IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'rechunk')
     EXEC(N'CREATE SCHEMA [rechunk]');
@@ -132,3 +135,129 @@ BEGIN
         CONSTRAINT pk_alias PRIMARY KEY (scope, target_key, alias_key)
     );
 END
+
+IF OBJECT_ID(N'rechunk.subject', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[subject] (
+        scope        NVARCHAR(400) COLLATE Latin1_General_BIN2 NOT NULL,
+        chunk        NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        chunk_key    AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', chunk)) PERSISTED NOT NULL,
+        kind         NVARCHAR(400) COLLATE Latin1_General_BIN2 NOT NULL,
+        subject      NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        subject_key  AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', subject)) PERSISTED NOT NULL,
+        CONSTRAINT pk_subject PRIMARY KEY (scope, chunk_key, subject_key)
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_subject_lookup' AND object_id = OBJECT_ID(N'rechunk.subject'))
+    CREATE INDEX ix_subject_lookup ON [rechunk].[subject] (scope, kind, subject_key);
+
+IF OBJECT_ID(N'rechunk.wrapped_key', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[wrapped_key] (
+        scope              NVARCHAR(400)  COLLATE Latin1_General_BIN2 NOT NULL,
+        version            INT            NOT NULL,
+        nonce              VARBINARY(MAX) NOT NULL,
+        tag                VARBINARY(MAX) NOT NULL,
+        ciphertext         VARBINARY(MAX) NOT NULL,
+        protector_id       NVARCHAR(400)  COLLATE Latin1_General_BIN2 NULL,
+        protector_version  NVARCHAR(200)  COLLATE Latin1_General_BIN2 NULL,
+        wrap_algorithm     NVARCHAR(100)  COLLATE Latin1_General_BIN2 NULL,
+        CONSTRAINT pk_wrapped_key PRIMARY KEY (scope)
+    );
+END
+
+IF OBJECT_ID(N'rechunk.audit', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[audit] (
+        id            NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        id_key        AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', id)) PERSISTED NOT NULL,
+        at_ms         BIGINT        NOT NULL,
+        scope         NVARCHAR(400) COLLATE Latin1_General_BIN2 NOT NULL,
+        document      NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        document_key  AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', document)) PERSISTED NOT NULL,
+        chunk         NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        chunk_key     AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', chunk)) PERSISTED NOT NULL,
+        source        NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        source_key    AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', source)) PERSISTED NOT NULL,
+        kind          INT           NOT NULL,
+        body          NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        CONSTRAINT pk_audit PRIMARY KEY (id_key)
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_audit_time' AND object_id = OBJECT_ID(N'rechunk.audit'))
+    CREATE INDEX ix_audit_time ON [rechunk].[audit] (at_ms, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_audit_document' AND object_id = OBJECT_ID(N'rechunk.audit'))
+    CREATE INDEX ix_audit_document ON [rechunk].[audit] (document_key, at_ms, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_audit_chunk' AND object_id = OBJECT_ID(N'rechunk.audit'))
+    CREATE INDEX ix_audit_chunk ON [rechunk].[audit] (chunk_key, at_ms, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_audit_source' AND object_id = OBJECT_ID(N'rechunk.audit'))
+    CREATE INDEX ix_audit_source ON [rechunk].[audit] (source_key, at_ms, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_audit_scope' AND object_id = OBJECT_ID(N'rechunk.audit'))
+    CREATE INDEX ix_audit_scope ON [rechunk].[audit] (scope, at_ms, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_audit_kind' AND object_id = OBJECT_ID(N'rechunk.audit'))
+    CREATE INDEX ix_audit_kind ON [rechunk].[audit] (kind, at_ms, id_key);
+
+IF OBJECT_ID(N'rechunk.audit_finding', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[audit_finding] (
+        type       NVARCHAR(400) COLLATE Latin1_General_BIN2 NOT NULL,
+        event_id   NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        event_key  AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', event_id)) PERSISTED NOT NULL,
+        CONSTRAINT pk_audit_finding PRIMARY KEY (type, event_key)
+    );
+END
+
+IF OBJECT_ID(N'rechunk.audit_outbox', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[audit_outbox] (
+        seq     BIGINT IDENTITY(1, 1) NOT NULL,
+        id      NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        id_key  AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', id)) PERSISTED NOT NULL,
+        body    NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        CONSTRAINT pk_audit_outbox PRIMARY KEY (seq),
+        CONSTRAINT uq_audit_outbox_id UNIQUE (id_key)
+    );
+END
+
+IF OBJECT_ID(N'rechunk.dead_letter', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[dead_letter] (
+        id            NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        id_key        AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', id)) PERSISTED NOT NULL,
+        scope         NVARCHAR(400) COLLATE Latin1_General_BIN2 NOT NULL,
+        chunk         NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        chunk_key     AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', chunk)) PERSISTED NOT NULL,
+        document      NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NULL,
+        document_key  AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', document)) PERSISTED,
+        ordinal       INT           NOT NULL,
+        stage         INT           NOT NULL,
+        reason        NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        attempts      INT           NOT NULL,
+        failed_at     BIGINT        NOT NULL,
+        body          NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NULL,
+        language      NVARCHAR(64)  COLLATE Latin1_General_BIN2 NULL,
+        CONSTRAINT pk_dead_letter PRIMARY KEY (id_key)
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_dead_letter_time' AND object_id = OBJECT_ID(N'rechunk.dead_letter'))
+    CREATE INDEX ix_dead_letter_time ON [rechunk].[dead_letter] (failed_at, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_dead_letter_scope' AND object_id = OBJECT_ID(N'rechunk.dead_letter'))
+    CREATE INDEX ix_dead_letter_scope ON [rechunk].[dead_letter] (scope, failed_at, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_dead_letter_stage' AND object_id = OBJECT_ID(N'rechunk.dead_letter'))
+    CREATE INDEX ix_dead_letter_stage ON [rechunk].[dead_letter] (stage, failed_at, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_dead_letter_chunk' AND object_id = OBJECT_ID(N'rechunk.dead_letter'))
+    CREATE INDEX ix_dead_letter_chunk ON [rechunk].[dead_letter] (chunk_key, failed_at, id_key);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_dead_letter_document' AND object_id = OBJECT_ID(N'rechunk.dead_letter'))
+    CREATE INDEX ix_dead_letter_document ON [rechunk].[dead_letter] (document_key, failed_at, id_key);

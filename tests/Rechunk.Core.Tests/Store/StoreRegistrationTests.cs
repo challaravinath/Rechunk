@@ -109,23 +109,70 @@ public class StoreRegistrationTests
         {
             Assert.IsType<BackedFingerprintStore>(both.GetRequiredService<IFingerprintStore>());
             Assert.IsType<SqlServerRevisionStore>(both.GetRequiredService<IRevisionStore>());
-            Assert.IsType<InMemoryDeadLetterStore>(both.GetRequiredService<IDeadLetterStore>());
-            Assert.IsType<InMemorySubjectIndex>(both.GetRequiredService<ISubjectIndex>());
+            Assert.IsType<SqlServerDeadLetterStore>(both.GetRequiredService<IDeadLetterStore>());
+            Assert.IsType<SqlServerSubjectIndex>(both.GetRequiredService<ISubjectIndex>());
+            Assert.IsType<SqlServerAuditLog>(both.GetRequiredService<IAuditLog>());
+            Assert.IsType<SqlServerAuditOutbox>(both.GetRequiredService<IAuditOutbox>());
+            Assert.IsType<SqlServerWrappedKeyStore>(both.GetRequiredService<IWrappedKeyStore>());
         }
 
         using (var fingerprints = Services(b => b.AddSqlServerFingerprints(options)).BuildServiceProvider())
         {
             Assert.IsType<BackedFingerprintStore>(fingerprints.GetRequiredService<IFingerprintStore>());
             Assert.IsType<InMemoryRevisionStore>(fingerprints.GetRequiredService<IRevisionStore>());
+            Assert.IsType<InMemoryDeadLetterStore>(fingerprints.GetRequiredService<IDeadLetterStore>());
+            Assert.IsType<InMemorySubjectIndex>(fingerprints.GetRequiredService<ISubjectIndex>());
+            Assert.IsType<InMemoryAuditLog>(fingerprints.GetRequiredService<IAuditLog>());
+            Assert.Null(fingerprints.GetService<IWrappedKeyStore>());
         }
 
-        using var revisions = Services(b =>
+        using (var revisions = Services(b =>
         {
             b.UseInMemoryFingerprintStore();
             b.AddSqlServerRevisions(options);
+        }).BuildServiceProvider())
+        {
+            Assert.IsType<InMemoryFingerprintStore>(revisions.GetRequiredService<IFingerprintStore>());
+            Assert.IsType<SqlServerRevisionStore>(revisions.GetRequiredService<IRevisionStore>());
+            Assert.IsType<InMemoryDeadLetterStore>(revisions.GetRequiredService<IDeadLetterStore>());
+        }
+
+        using (var letters = Services(b => b.AddSqlServerDeadLetters(options)).BuildServiceProvider())
+        {
+            Assert.IsType<SqlServerDeadLetterStore>(letters.GetRequiredService<IDeadLetterStore>());
+            Assert.IsType<InMemoryAuditLog>(letters.GetRequiredService<IAuditLog>());
+            Assert.IsType<InMemorySubjectIndex>(letters.GetRequiredService<ISubjectIndex>());
+        }
+
+        using (var audit = Services(b => b.AddSqlServerAudit(options)).BuildServiceProvider())
+        {
+            Assert.IsType<SqlServerAuditLog>(audit.GetRequiredService<IAuditLog>());
+            Assert.IsType<SqlServerAuditOutbox>(audit.GetRequiredService<IAuditOutbox>());
+            Assert.IsType<InMemoryDeadLetterStore>(audit.GetRequiredService<IDeadLetterStore>());
+        }
+
+        using (var subjects = Services(b => b.AddSqlServerSubjects(options)).BuildServiceProvider())
+        {
+            Assert.IsType<SqlServerSubjectIndex>(subjects.GetRequiredService<ISubjectIndex>());
+            Assert.IsType<InMemoryRevisionStore>(subjects.GetRequiredService<IRevisionStore>());
+        }
+
+        using (var keys = Services(b => b.AddSqlServerWrappedKeys(options)).BuildServiceProvider())
+        {
+            Assert.IsType<SqlServerWrappedKeyStore>(keys.GetRequiredService<IWrappedKeyStore>());
+            Assert.IsType<InMemorySubjectIndex>(keys.GetRequiredService<ISubjectIndex>());
+        }
+
+        using var mixed = Services(b =>
+        {
+            b.AddSqlServerFingerprints(options);
+            b.AddSqlServerSubjects(options);
         }).BuildServiceProvider();
-        Assert.IsType<InMemoryFingerprintStore>(revisions.GetRequiredService<IFingerprintStore>());
-        Assert.IsType<SqlServerRevisionStore>(revisions.GetRequiredService<IRevisionStore>());
+        Assert.IsType<BackedFingerprintStore>(mixed.GetRequiredService<IFingerprintStore>());
+        Assert.IsType<SqlServerSubjectIndex>(mixed.GetRequiredService<ISubjectIndex>());
+        Assert.IsType<InMemoryDeadLetterStore>(mixed.GetRequiredService<IDeadLetterStore>());
+        Assert.IsType<InMemoryRevisionStore>(mixed.GetRequiredService<IRevisionStore>());
+        Assert.IsType<InMemoryAuditLog>(mixed.GetRequiredService<IAuditLog>());
     }
 
     [Fact]

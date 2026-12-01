@@ -1,6 +1,6 @@
 # Rechunk.Storage.SqlServer
 
-Fingerprints and document revisions in SQL Server or Azure SQL. The first call creates the tables in the `rechunk` schema. Set `CreateTables` to false and run [docs/sqlserver-schema.sql](../../docs/sqlserver-schema.sql) yourself when a DBA owns the database.
+Fingerprints, document revisions, dead letters, the audit log, the subject index and wrapped scope keys in SQL Server or Azure SQL. The first call creates the tables in the `rechunk` schema. Set `CreateTables` to false and run [docs/sqlserver-schema.sql](../../docs/sqlserver-schema.sql) yourself when a DBA owns the database.
 
 ```csharp
 using Rechunk.Storage.SqlServer;
@@ -27,7 +27,20 @@ builder.AddRechunkSqlServer(options =>
 });
 ```
 
-Fingerprints and revisions can live in different places. `AddSqlServerFingerprints` and `AddSqlServerRevisions` each replace only their own store.
+Each store can live in a different place. These methods each replace only their own store:
+
+- `AddSqlServerFingerprints`
+- `AddSqlServerRevisions`
+- `AddSqlServerDeadLetters`
+- `AddSqlServerAudit` (the log and the outbox)
+- `AddSqlServerSubjects`
+- `AddSqlServerWrappedKeys`
+
+The tables do not reference each other, so one of them can stay on SQLite, Redis or memory. A subject row does not require a fingerprint row, and a wrapped key does not require anything else.
+
+A claim locks the exact hash row. A revision commit locks the document, then the chunk rows it changes, in chunk name order. Linking or unlinking subjects locks that one chunk. An audit append and a dead letter write lock the one id they change.
+
+The subject index stores the keyed id, not the value it was made from. The wrapped key table stores ciphertext. The wrapping key is not a column. The audit table stores the event as JSON and has no column for chunk text.
 
 Depends on the Rechunk package.
 

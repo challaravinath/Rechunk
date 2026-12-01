@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <PackageId>Rechunk.Storage.SqlServer</PackageId>
-    <Description>SQL Server and Azure SQL storage for Rechunk fingerprints and document revisions.</Description>
+    <Description>SQL Server and Azure SQL storage for Rechunk fingerprints, revisions, audit, dead letters, the subject index and wrapped scope keys.</Description>
     <RootNamespace>Rechunk.Storage.SqlServer</RootNamespace>
   </PropertyGroup>
 

@@ -127,7 +127,7 @@ A queue has its own idea of a failed message: after a number of deliveries it mo
 | Survives a restart | no | yes | depends on how Redis persists |
 | Good for | tests, one process | one machine, local development | several instances |
 
-All three get the same test suite (`FingerprintStoreContract`, `DeadLetterStoreContract` and `RevisionStoreContract` in the test project). The near duplicate logic is written once in the core library. A backend only stores the exact hash rows and some opaque rows under band keys, so the backends do not each need their own idea of what a near duplicate is.
+In memory, SQLite and Redis get the same test suite (`FingerprintStoreContract`, `DeadLetterStoreContract` and `RevisionStoreContract` in the test project). SQL Server runs that suite too, and the audit log suite. The near duplicate logic is written once in the core library. A backend only stores the exact hash rows and some opaque rows under band keys, so the backends do not each need their own idea of what a near duplicate is.
 
 ### SQLite
 
@@ -143,7 +143,11 @@ Lease times are stored as unix milliseconds. Dead letters are sorted sets scored
 
 ## SQL Server
 
-There is no SQL Server backend yet. [docs/sqlserver-schema.sql](sqlserver-schema.sql) is a T-SQL version of the schema, so a backend (or your own implementation of `IFingerprintBackend` and `IDeadLetterStore`) has something to start from. It has not been run against a SQL Server.
+`Rechunk.Storage.SqlServer` keeps fingerprints, revisions, the audit log, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. The first call creates the tables in the `rechunk` schema. Set `CreateTables` to false and run [sqlserver-schema.sql](sqlserver-schema.sql) when a DBA owns the database.
+
+A claim locks the exact hash row with `UPDLOCK` and `HOLDLOCK`. A revision commit takes an exclusive application lock on the document, then locks the chunk rows it changes in name order. Subject link and unlink take an exclusive application lock on that chunk. An audit append and a dead letter write lock the one row they change, so two writers of different ids do not block on a range over the whole table.
+
+The stores do not reference each other. `AddRechunkSqlServer` registers all six, and each store has its own method when you want to mix it with SQLite, Redis or memory. A connection factory is there for a connection that carries an Entra token. Transient Azure SQL errors and deadlocks are tried again.
 
 ## Limits and things to know
 
