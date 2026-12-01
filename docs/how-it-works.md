@@ -233,11 +233,11 @@ What works today:
 - a guard that keeps two chunks apart when their numbers or "not" style words differ, so "30 days" and "60 days" are not merged, and another that does the same when the only difference is an identifier (an API name, a snippet id, CamelCase, a dotted name)
 - every decision records the stage that matched, which chunk it is a duplicate of, the SimHash distance and the Jaccard estimate
 - a small pipeline builder, DI setup, dry run mode
-- a shared fingerprint store, so many stateless workers check against the same exact hash, SimHash and MinHash indexes. A chunk is claimed first, committed after its vector is written and released if the work fails, so a failed chunk is never left marked as seen. The in memory indexes are still the default, and there are SQLite and Redis backends (see [shared-store.md](shared-store.md))
+- a shared fingerprint store, so many stateless workers check against the same exact hash, SimHash and MinHash indexes. A chunk is claimed first, committed after its vector is written and released if the work fails, so a failed chunk is never left marked as seen. The in memory indexes are still the default, and there are SQLite, Redis and SQL Server backends (see [shared-store.md](shared-store.md))
 - an ingestor that runs claim, embed, vector write and commit with retries, and writes a dead letter (no chunk text unless you ask for it) when a chunk keeps failing, with list and replay
 - revision tracking and clean deletes: a new version of a document only embeds the chunks that changed, keeps moved paragraphs as they are, and removes the vectors and fingerprints of chunks that are gone, safely with many workers (see [revisions.md](revisions.md))
 - a language tag per chunk, so chunks in different languages are never merged, and character shingles for Chinese, Japanese and Thai, so near duplicates are found in text without spaces (see [languages.md](languages.md))
-- a persistent audit trail (in memory, SQLite and Redis, one contract test suite for all three): one event per chunk for new, skipped, aliased, flagged, revised, deleted, erased and dead lettered, with document, revision, stage, scope, language and time, never the chunk text. Queries by document, chunk, source and time range. A failed audit write is retried and then parked in an outbox, so it is not lost (see [audit.md](audit.md))
+- a persistent audit trail (in memory, SQLite, Redis and SQL Server, one contract test suite for all four): one event per chunk for new, skipped, aliased, flagged, revised, deleted, erased and dead lettered, with document, revision, stage, scope, language and time, never the chunk text. Queries by document, chunk, source and time range. A failed audit write is retried and then parked in an outbox, so it is not lost (see [audit.md](audit.md))
 - PII and secret scanning before dedup and embedding: a built in detector for cards (Luhn), API keys, emails, phone numbers, Aadhaar (Verhoeff), PAN, SSN and IBAN, a policy per type (Flag, Mask or Block), masking before the chunk is fingerprinted, and an interface for Presidio or Azure AI Language (see [pii.md](pii.md))
 - erasure by document, by source, by text, by chunk and by finding, which removes the vectors, the chunks and every fingerprint, and leaves a receipt that has counts and no content (see [erasure.md](erasure.md))
 - a writer for any Microsoft.Extensions.VectorData collection, with batching, retries and the scoped delete that revisions use
@@ -261,7 +261,7 @@ What is still unfinished:
 | Rechunk.SemanticKernel | You want Rechunk registered on a Semantic Kernel builder. That registration is all it does today. |
 | Rechunk.Keys.AzureKeyVault | You want to wrap scope keys with a key that stays in Azure Key Vault. |
 
-`Rechunk.Storage.SqlServer` keeps fingerprints and revisions in SQL Server or Azure SQL. It is planned for 0.4.0 and is not on NuGet yet. The script DBAs can run is [sqlserver-schema.sql](sqlserver-schema.sql). Audit, dead letters and the subject index are not in that package yet.
+`Rechunk.Storage.SqlServer` keeps fingerprints, revisions, the audit log, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. It is planned for 0.4.0 and is not on NuGet yet. The script DBAs can run is [sqlserver-schema.sql](sqlserver-schema.sql).
 
 ## Limits
 

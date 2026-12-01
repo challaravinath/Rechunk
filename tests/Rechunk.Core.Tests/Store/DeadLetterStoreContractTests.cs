@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Rechunk.Storage.Redis;
+using Rechunk.Storage.SqlServer;
 using Rechunk.Storage.Sqlite;
 
 namespace Rechunk.Core.Tests.Store;
@@ -68,4 +69,19 @@ public sealed class RedisDeadLetterStoreTests : DeadLetterStoreContract
     }
 
     public override void Dispose() => _redis?.Dispose();
+}
+
+public sealed class SqlServerDeadLetterStoreTests : DeadLetterStoreContract
+{
+    private readonly Lazy<SqlServerTestEnvironment> _sql = new(() => new SqlServerTestEnvironment());
+
+    protected override IDeadLetterStore Create() => new SqlServerDeadLetterStore(_sql.Value.Options);
+
+    public override void Dispose()
+    {
+        if (_sql.IsValueCreated)
+        {
+            _sql.Value.Dispose();
+        }
+    }
 }
