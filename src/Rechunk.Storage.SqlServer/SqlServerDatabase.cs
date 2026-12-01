@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
@@ -42,10 +43,16 @@ internal sealed class SqlServerDatabase
     public SqlNames Names { get; }
 
     public Task<T> InTransactionAsync<T>(Func<SqlConnection, SqlTransaction, CancellationToken, Task<T>> work, CancellationToken ct) =>
+        InTransactionAsync(work, IsolationLevel.Serializable, ct);
+
+    public Task<T> InTransactionAsync<T>(
+        Func<SqlConnection, SqlTransaction, CancellationToken, Task<T>> work,
+        IsolationLevel isolation,
+        CancellationToken ct) =>
         RetryAsync(async () =>
         {
             await using var connection = await OpenAsync(ct).ConfigureAwait(false);
-            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct).ConfigureAwait(false);
+            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(isolation, ct).ConfigureAwait(false);
             try
             {
                 var result = await work(connection, transaction, ct).ConfigureAwait(false);
@@ -189,6 +196,12 @@ internal sealed class SqlNames
         DocChunk = schema + ".[doc_chunk]";
         Ref = schema + ".[ref]";
         Alias = schema + ".[alias]";
+        Subject = schema + ".[subject]";
+        WrappedKey = schema + ".[wrapped_key]";
+        Audit = schema + ".[audit]";
+        AuditFinding = schema + ".[audit_finding]";
+        AuditOutbox = schema + ".[audit_outbox]";
+        DeadLetter = schema + ".[dead_letter]";
     }
 
     public string Exact { get; }
@@ -206,4 +219,16 @@ internal sealed class SqlNames
     public string Ref { get; }
 
     public string Alias { get; }
+
+    public string Subject { get; }
+
+    public string WrappedKey { get; }
+
+    public string Audit { get; }
+
+    public string AuditFinding { get; }
+
+    public string AuditOutbox { get; }
+
+    public string DeadLetter { get; }
 }
