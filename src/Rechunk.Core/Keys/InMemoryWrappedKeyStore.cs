@@ -26,6 +26,28 @@ public interface IWrappedKeyStore
 
     /// <summary>Saves the record when the scope has none. False when a record was already there.</summary>
     ValueTask<bool> TryAddAsync(WrappedKeyRecord record, CancellationToken ct = default);
+
+    /// <summary>
+    /// The wrapped record at this version. The current record is included.
+    /// The default only sees the current record. A store that keeps older versions overrides this.
+    /// </summary>
+    async ValueTask<WrappedKeyRecord?> ReadVersionAsync(string scope, int version, CancellationToken ct = default)
+    {
+        var current = await ReadAsync(scope, ct).ConfigureAwait(false);
+        return current is not null && current.Version == version ? current : null;
+    }
+
+    /// <summary>
+    /// Saves <paramref name="next"/> as the current record for its scope and keeps the record that was current.
+    /// False when the current version is not <paramref name="expectedVersion"/>.
+    /// The default refuses, so a caller that needs history uses a store that overrides this.
+    /// </summary>
+    ValueTask<bool> TryRotateAsync(WrappedKeyRecord next, int expectedVersion, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        ct.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(false);
+    }
 }
 
 /// <summary>Wrapped keys for this process only. They go away when the process exits.</summary>
@@ -33,6 +55,7 @@ public sealed class InMemoryWrappedKeyStore : IWrappedKeyStore
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, WrappedKeyRecord> _records = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Scope, int Version), WrappedKeyRecord> _history = new();
 
     public ValueTask<WrappedKeyRecord?> ReadAsync(string scope, CancellationToken ct = default)
     {
@@ -50,6 +73,42 @@ public sealed class InMemoryWrappedKeyStore : IWrappedKeyStore
         lock (_gate)
         {
             return ValueTask.FromResult(_records.TryAdd(record.Scope, Copy(record)));
+        }
+    }
+
+    public ValueTask<WrappedKeyRecord?> ReadVersionAsync(string scope, int version, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            if (_records.TryGetValue(scope, out var current) && current.Version == version)
+            {
+                return ValueTask.FromResult<WrappedKeyRecord?>(Copy(current));
+            }
+
+            return ValueTask.FromResult(_history.TryGetValue((scope, version), out var older) ? Copy(older) : null);
+        }
+    }
+
+    public ValueTask<bool> TryRotateAsync(WrappedKeyRecord next, int expectedVersion, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        ct.ThrowIfCancellationRequested();
+        if (next.Version != expectedVersion + 1)
+        {
+            throw new ArgumentException("The next key has to be the following version.", nameof(next));
+        }
+
+        lock (_gate)
+        {
+            if (!_records.TryGetValue(next.Scope, out var current) || current.Version != expectedVersion)
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            _history[(next.Scope, current.Version)] = Copy(current);
+            _records[next.Scope] = Copy(next);
+            return ValueTask.FromResult(true);
         }
     }
 

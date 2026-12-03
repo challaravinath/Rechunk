@@ -28,7 +28,8 @@ public sealed partial class RechunkPipeline
     }
 
     /// <summary>
-    /// True when the signature matches the receipt fields under this scope's key.
+    /// True when the signature matches the receipt fields under the scope key named by the receipt.
+    /// A receipt that records a key version is checked with that version, so it still verifies after the scope key is rotated.
     /// False when the scope has no key, the receipt was not signed, or any signed field was changed.
     /// </summary>
     public async ValueTask<bool> VerifyErasureReceiptAsync(string scope, ErasureReceipt receipt, CancellationToken ct = default)
@@ -45,17 +46,17 @@ public sealed partial class RechunkPipeline
             return false;
         }
 
+        if (receipt.KeyVersion is int version)
+        {
+            return await ErasureReceipts.VerifyAsync(_keys, receipt, ct).ConfigureAwait(false);
+        }
+
         ScopeKey key;
         try
         {
             key = await _keys.GetRequiredAsync(scope, ct).ConfigureAwait(false);
         }
         catch (KeyUnavailableException)
-        {
-            return false;
-        }
-
-        if (receipt.KeyVersion is { } version && version != key.Version)
         {
             return false;
         }

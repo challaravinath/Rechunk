@@ -295,6 +295,42 @@ public sealed class SqlServerWrappedKeyTests
     }
 
     [SkippableFact]
+    public async Task A_receipt_signed_with_v1_verifies_after_the_scope_key_rotates_to_v2()
+    {
+        using var env = new SqlServerTestEnvironment();
+        var store = new SqlServerWrappedKeyStore(env.Options);
+        using var keys = new LocalWrappedKeyProvider(WrappingKey, store);
+        var v1 = await keys.CreateAsync("docs");
+        var first = new ErasureReceipt
+        {
+            Available = true,
+            Id = "receipt-v1",
+            Scope = "docs",
+            SubjectId = "s1." + new string('a', 64),
+            Timestamp = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero),
+            ChunksRemoved = 2,
+            ChunkIds = new[] { "k2." + new string('b', 64) },
+            KeyVersion = v1.Version,
+        };
+        first = first with { Signature = ErasureReceipts.Sign(v1, first) };
+        var v2 = await keys.RotateAsync("docs");
+        var second = first with { Id = "receipt-v2", ChunksRemoved = 0, KeyVersion = v2.Version, Signature = null };
+        second = second with { Signature = ErasureReceipts.Sign(v2, second) };
+
+        Assert.Equal(2, v2.Version);
+        Assert.True(await ErasureReceipts.VerifyAsync(keys, first));
+        Assert.False(await ErasureReceipts.VerifyAsync(keys, first with { ChunksRemoved = 3 }));
+        Assert.True(await ErasureReceipts.VerifyAsync(keys, second));
+
+        keys.Dispose();
+        using var again = new LocalWrappedKeyProvider(WrappingKey.ToArray(), new SqlServerWrappedKeyStore(env.Options));
+        Assert.Equal(2, (await again.GetRequiredAsync("docs")).Version);
+        Assert.True(await ErasureReceipts.VerifyAsync(again, first));
+        Assert.True(await ErasureReceipts.VerifyAsync(again, second));
+        Assert.False(await ErasureReceipts.VerifyAsync(again, first with { Signature = new string('0', 64) }));
+    }
+
+    [SkippableFact]
     public async Task A_vault_record_round_trips_and_a_second_add_loses()
     {
         using var env = new SqlServerTestEnvironment();

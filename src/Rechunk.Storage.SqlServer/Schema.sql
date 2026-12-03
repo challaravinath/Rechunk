@@ -33,6 +33,9 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_exact_owner' AND obje
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_exact_text' AND object_id = OBJECT_ID(N'{{SCHEMA}}.exact'))
     CREATE INDEX ix_exact_text ON [{{SCHEMA}}].[exact] (scope, text_key) WHERE text_id <> N'';
 
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_exact_expired' AND object_id = OBJECT_ID(N'{{SCHEMA}}.exact'))
+    CREATE INDEX ix_exact_expired ON [{{SCHEMA}}].[exact] (scope, lease_until) WHERE committed = 0;
+
 IF COL_LENGTH(N'{{SCHEMA}}.exact', N'lease_token') IS NULL
     ALTER TABLE [{{SCHEMA}}].[exact] ADD lease_token NVARCHAR(64) NOT NULL CONSTRAINT df_exact_lease_token DEFAULT N'';
 
@@ -169,6 +172,21 @@ BEGIN
         protector_version  NVARCHAR(200)  COLLATE Latin1_General_BIN2 NULL,
         wrap_algorithm     NVARCHAR(100)  COLLATE Latin1_General_BIN2 NULL,
         CONSTRAINT pk_wrapped_key PRIMARY KEY (scope)
+    );
+END
+
+IF OBJECT_ID(N'{{SCHEMA}}.wrapped_key_history', N'U') IS NULL
+BEGIN
+    CREATE TABLE [{{SCHEMA}}].[wrapped_key_history] (
+        scope              NVARCHAR(400)  COLLATE Latin1_General_BIN2 NOT NULL,
+        version            INT            NOT NULL,
+        nonce              VARBINARY(MAX) NOT NULL,
+        tag                VARBINARY(MAX) NOT NULL,
+        ciphertext         VARBINARY(MAX) NOT NULL,
+        protector_id       NVARCHAR(400)  COLLATE Latin1_General_BIN2 NULL,
+        protector_version  NVARCHAR(200)  COLLATE Latin1_General_BIN2 NULL,
+        wrap_algorithm     NVARCHAR(100)  COLLATE Latin1_General_BIN2 NULL,
+        CONSTRAINT pk_wrapped_key_history PRIMARY KEY (scope, version)
     );
 END
 

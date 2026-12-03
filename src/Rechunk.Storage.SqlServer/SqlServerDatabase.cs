@@ -198,6 +198,7 @@ internal sealed class SqlNames
         Alias = schema + ".[alias]";
         Subject = schema + ".[subject]";
         WrappedKey = schema + ".[wrapped_key]";
+        WrappedKeyHistory = schema + ".[wrapped_key_history]";
         Audit = schema + ".[audit]";
         AuditFinding = schema + ".[audit_finding]";
         AuditOutbox = schema + ".[audit_outbox]";
@@ -226,6 +227,8 @@ internal sealed class SqlNames
     public string Subject { get; }
 
     public string WrappedKey { get; }
+
+    public string WrappedKeyHistory { get; }
 
     public string Audit { get; }
 

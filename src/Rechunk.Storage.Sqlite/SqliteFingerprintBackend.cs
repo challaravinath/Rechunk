@@ -285,6 +285,87 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         return ValueTask.FromResult(command.ExecuteScalar() as byte[]);
     }
 
+    public ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (take < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(take), "Take has to be at least 1.");
+        }
+
+        if (scope is not null && string.IsNullOrWhiteSpace(scope))
+        {
+            throw new ArgumentException("Scope cannot be empty.", nameof(scope));
+        }
+
+        using var connection = _db.Open();
+        if (scope is not null)
+        {
+            SqliteKeyedMigration.ThrowIfBusy(connection, scope);
+        }
+
+        using var command = connection.CreateCommand();
+        command.CommandText = scope is null
+            ? """
+              SELECT scope, hash, chunk, holder, lease_until, lease_token
+              FROM rechunk_exact
+              WHERE committed = 0 AND lease_until <= $now
+              ORDER BY scope, chunk
+              LIMIT $take
+              """
+            : """
+              SELECT scope, hash, chunk, holder, lease_until, lease_token
+              FROM rechunk_exact
+              WHERE committed = 0 AND lease_until <= $now AND scope = $scope
+              ORDER BY scope, chunk
+              LIMIT $take
+              """;
+        command.Parameters.AddWithValue("$now", now.UtcTicks);
+        command.Parameters.AddWithValue("$take", take);
+        if (scope is not null)
+        {
+            command.Parameters.AddWithValue("$scope", scope);
+        }
+
+        var found = new List<ExpiredClaim>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var ticks = reader.GetInt64(4);
+            found.Add(new ExpiredClaim(
+                reader.GetString(0),
+                new ChunkId(reader.GetString(2)),
+                (byte[])reader.GetValue(1),
+                reader.GetString(3),
+                reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
+                ticks == 0 ? default : new DateTimeOffset(ticks, TimeSpan.Zero)));
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<ExpiredClaim>>(found);
+    }
+
+    public ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ct.ThrowIfCancellationRequested();
+        using var connection = _db.Open();
+        SqliteKeyedMigration.ThrowIfBusy(connection, claim.Scope);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            DELETE FROM rechunk_exact
+            WHERE scope = $scope AND hash = $hash AND committed = 0 AND holder = $holder AND chunk = $chunk
+              AND lease_token = $token AND lease_until <= $now
+            """;
+        command.Parameters.AddWithValue("$scope", claim.Scope);
+        command.Parameters.AddWithValue("$hash", claim.ExactHash);
+        command.Parameters.AddWithValue("$holder", claim.Holder);
+        command.Parameters.AddWithValue("$chunk", claim.Id.Value);
+        command.Parameters.AddWithValue("$token", claim.LeaseToken ?? string.Empty);
+        command.Parameters.AddWithValue("$now", now.UtcTicks);
+        return ValueTask.FromResult(command.ExecuteNonQuery() > 0);
+    }
+
     public ValueTask PutAsync(
         string scope, BandKind kind, string id, byte[] payload, IReadOnlyList<BandKey> keys, CancellationToken ct = default)
     {

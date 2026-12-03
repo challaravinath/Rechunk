@@ -33,6 +33,7 @@ internal sealed class SqliteDatabase
 
         CREATE INDEX IF NOT EXISTS ix_rechunk_exact_chunk ON rechunk_exact (scope, chunk);
         CREATE INDEX IF NOT EXISTS ix_rechunk_exact_text ON rechunk_exact (scope, text_id);
+        CREATE INDEX IF NOT EXISTS ix_rechunk_exact_expired ON rechunk_exact (scope, lease_until) WHERE committed = 0;
 
         CREATE TABLE IF NOT EXISTS rechunk_scope_hash (
             scope        TEXT    NOT NULL PRIMARY KEY,
@@ -160,6 +161,18 @@ internal sealed class SqliteDatabase
             wrap_algorithm     TEXT
         ) WITHOUT ROWID;
 
+        CREATE TABLE IF NOT EXISTS rechunk_wrapped_key_history (
+            scope              TEXT    NOT NULL,
+            version            INTEGER NOT NULL,
+            nonce              BLOB    NOT NULL,
+            tag                BLOB    NOT NULL,
+            ciphertext         BLOB    NOT NULL,
+            protector_id       TEXT,
+            protector_version  TEXT,
+            wrap_algorithm     TEXT,
+            PRIMARY KEY (scope, version)
+        ) WITHOUT ROWID;
+
         CREATE TABLE IF NOT EXISTS rechunk_subject (
             scope    TEXT NOT NULL,
             chunk    TEXT NOT NULL,
@@ -268,6 +281,20 @@ internal sealed class SqliteDatabase
         AddColumn(connection, "rechunk_wrapped_key", "protector_id", "ALTER TABLE rechunk_wrapped_key ADD COLUMN protector_id TEXT;");
         AddColumn(connection, "rechunk_wrapped_key", "protector_version", "ALTER TABLE rechunk_wrapped_key ADD COLUMN protector_version TEXT;");
         AddColumn(connection, "rechunk_wrapped_key", "wrap_algorithm", "ALTER TABLE rechunk_wrapped_key ADD COLUMN wrap_algorithm TEXT;");
+        Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_exact_expired ON rechunk_exact (scope, lease_until) WHERE committed = 0;");
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS rechunk_wrapped_key_history (
+                scope              TEXT    NOT NULL,
+                version            INTEGER NOT NULL,
+                nonce              BLOB    NOT NULL,
+                tag                BLOB    NOT NULL,
+                ciphertext         BLOB    NOT NULL,
+                protector_id       TEXT,
+                protector_version  TEXT,
+                wrap_algorithm     TEXT,
+                PRIMARY KEY (scope, version)
+            ) WITHOUT ROWID;
+            """);
         Execute(connection, """
             CREATE TABLE IF NOT EXISTS rechunk_subject (
                 scope    TEXT NOT NULL,

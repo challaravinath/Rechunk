@@ -65,9 +65,9 @@ Every erase writes one `ErasureReceipt` event, and one `Erased` event per chunk 
 - who asked (`RequestedBy`) and the reason you gave,
 - the time, the scope, and the document or source when you named one.
 
-It does not hold text. The Reason is kept as you gave it (cut at 200 characters, line breaks removed), so do not put personal data in it. Use a ticket number. `EraseResult.ReceiptId` is the id of the event, and the result also counts `Documents`, `Chunks`, `VectorsDeleted` and `StateRowsDeleted`. A tracker without an audit log still erases, and returns no receipt.
+It does not hold text. The Reason is kept as you gave it (cut at 200 characters, line breaks removed), so do not put personal data in it. Use a ticket number. `EraseResult.ReceiptId` is the id of the event, and the result also counts `Documents`, `Chunks`, `VectorsDeleted` and `StateRowsDeleted`. A tracker without an audit log still erases, and returns no receipt. The complete receipt is written after the vector delete finishes.
 
-If the erase fails half way, for example because the vector store is down, it writes a receipt with the count `incomplete` and throws. The documents that were changed stay changed, and the vectors that could not be deleted stay on the plan as not done. Run the same erase again and it resumes that plan, or list the unfinished plans and resume one by id.
+If the erase fails half way, for example because the vector store is down, it writes a receipt with the count `incomplete` and throws. That incomplete receipt is not a claim that the vectors are gone. The documents that were changed stay changed, and the vectors that could not be deleted stay on the plan as not done. Run the same erase again and it resumes that plan, or list the unfinished plans and resume one by id.
 
 ## A plan you can resume
 
@@ -92,6 +92,10 @@ var done = await tracker.ConfirmErasureAsync("tenant-1", plan.Id);
 `EraseAsync`, `EraseChunksAsync`, `EraseTextAsync`, `EraseFindingsAsync` and `EraseSubjectAsync` plan, resume and confirm in that order. A failed `EraseAsync` still writes the incomplete audit receipt, and calling it again resumes the stored plan.
 
 The plan is stored with the other state for that scope: in memory, in the SQLite file, in Redis, or in SQL Server. An existing database gains the plan tables the next time it is opened. The tables are also in [sqlserver-schema.sql](sqlserver-schema.sql).
+
+## Checking a receipt after key rotation
+
+A subject-erasure receipt records `KeyVersion`. `ErasureReceipts.VerifyAsync` loads that version from the key provider and checks the HMAC. `RotateAsync` on `LocalWrappedKeyProvider` or `AzureKeyVaultKeyProvider` keeps the previous wrapped key, so a receipt signed with version 1 still verifies after the current key is version 2. A changed field does not verify. `VerifyErasureReceiptAsync` uses the same check. The signed receipt is written at confirm, after the planned deletes have succeeded.
 
 ## What erasure does not do
 
