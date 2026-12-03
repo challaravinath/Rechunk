@@ -12,6 +12,9 @@ public readonly record struct BandKey(int Band, ulong Key);
 /// <summary>A stored fingerprint of the near duplicate indexes. The payload means nothing to the backend.</summary>
 public sealed record BandEntry(string Id, byte[] Payload);
 
+/// <summary>One chunk to file under band keys. The payload is opaque to the backend.</summary>
+public readonly record struct BandWrite(string Id, byte[] Payload, IReadOnlyList<BandKey> Keys);
+
 /// <summary>
 /// What a database has to offer for the near duplicate indexes: rows filed under band keys, found again by key.
 /// All the SimHash and MinHash logic stays in Rechunk, so a new backend only moves bytes around.
@@ -55,6 +58,20 @@ public interface IFingerprintBackend : IBandStorage
 
     /// <summary>Only the exact hash row. The near indexes are not touched here.</summary>
     ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Commits the exact row and the near index rows in one step, or releases the claim when
+    /// <paramref name="decide"/> names a committed near duplicate. The lease is checked before
+    /// <paramref name="decide"/> runs, and again before anything is written. A bad lease returns
+    /// NotHeld and does not release the row. The delegate reads the near indexes while this call
+    /// keeps other commits in the same scope from landing a near duplicate.
+    /// </summary>
+    ValueTask<CommitResult> CommitExclusiveAsync(
+        CommitRequest request,
+        Func<CancellationToken, ValueTask<NearDuplicateMatch?>> decide,
+        BandWrite? simHash,
+        BandWrite? minHash,
+        CancellationToken ct = default);
 
     ValueTask<bool> ReleaseAsync(ReleaseRequest request, CancellationToken ct = default);
 

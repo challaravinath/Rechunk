@@ -8,6 +8,8 @@ namespace Rechunk;
 public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigratableFingerprints
 {
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _commitGate = new(1, 1);
+    private readonly RechunkOptions _options;
     private readonly Dictionary<(string Scope, string Hash), Row> _rows = new();
     private readonly Dictionary<string, (int Hash, int Key)> _scopeVersions = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Scope, string TextId), string> _textIds = new();
@@ -16,12 +18,12 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
 
     public InMemoryFingerprintStore(RechunkOptions? options = null, TimeProvider? time = null, IKeyProvider? keys = null)
     {
-        options ??= new RechunkOptions();
+        _options = options ?? new RechunkOptions();
         _time = time ?? TimeProvider.System;
-        var bands = (keys ?? options.KeyProvider) is { } provider ? BandKeys.For(provider) : null;
+        var bands = (keys ?? _options.KeyProvider) is { } provider ? BandKeys.For(provider) : null;
 
-        SimHashIndex = new SimHashBandIndex(options.SimHash.MaxHammingDistance, bands);
-        MinHashIndex = new MinHashLshIndex(options.MinHash, bands);
+        SimHashIndex = new SimHashBandIndex(_options.SimHash.MaxHammingDistance, bands);
+        MinHashIndex = new MinHashLshIndex(_options.MinHash, bands);
         Exact = new StoreExactIndex(this, FindCommitted, RemoveRow);
     }
 
@@ -92,62 +94,146 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
         }
     }
 
-    public async ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default)
+    public async ValueTask<CommitResult> CommitAsync(CommitRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
 
-        var owner = request.AliasOf ?? request.Id;
-        var key = Key(request.Scope, request.ExactHash);
-        CommitStatus status;
+        // One commit or forget at a time. The lock is only for this call, not for the embed that came before it.
+        await _commitGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var owner = request.AliasOf ?? request.Id;
+            var key = Key(request.Scope, request.ExactHash);
+            var held = ReadForCommit(request, key, owner);
+            if (held != CommitStatus.Committed)
+            {
+                if (held == CommitStatus.AlreadyCommitted)
+                {
+                    await AddNearAsync(request, ct).ConfigureAwait(false);
+                }
 
+                return new CommitResult(held);
+            }
+
+            if (request.CheckNearDuplicates && request.AliasOf is null && request.Fingerprint is { } fingerprint
+                && (fingerprint.HasSimHash || fingerprint.HasMinHash))
+            {
+                var winner = await NearDuplicateSelector.SelectAsync(
+                    _options, SimHashIndex, MinHashIndex, request.Scope, fingerprint, request.NearExclude, request.Id, ct)
+                    .ConfigureAwait(false);
+                if (winner is not null)
+                {
+                    if (!ReleaseHeld(request, key))
+                    {
+                        return new CommitResult(CommitStatus.NotHeld);
+                    }
+
+                    return new CommitResult(CommitStatus.NearDuplicate, winner.Existing, winner.Stage);
+                }
+            }
+
+            if (!MarkCommitted(request, key, owner))
+            {
+                return new CommitResult(CommitStatus.NotHeld);
+            }
+
+            await AddNearAsync(request, ct).ConfigureAwait(false);
+            return new CommitResult(CommitStatus.Committed);
+        }
+        finally
+        {
+            _commitGate.Release();
+        }
+    }
+
+    // Committed means the pending row is ours and the caller should go on. The other two statuses are final.
+    private CommitStatus ReadForCommit(CommitRequest request, (string Scope, string Hash) key, ChunkId owner)
+    {
         lock (_gate)
         {
             ThrowIfMigrating(request.Scope);
             if (!_rows.TryGetValue(key, out var row))
             {
-                status = CommitStatus.NotHeld;
+                return CommitStatus.NotHeld;
             }
-            else if (row.Committed)
+
+            if (row.Committed)
             {
-                if (row.Chunk == owner)
+                if (row.Chunk != owner)
                 {
-                    RememberOwned(request.Scope, owner.Value, key.Item2);
-                    status = CommitStatus.AlreadyCommitted;
+                    return CommitStatus.NotHeld;
                 }
-                else
-                {
-                    status = CommitStatus.NotHeld;
-                }
-            }
-            else if (row.Holder == request.Holder && row.Chunk == request.Id && LeaseTokens.Matches(row.LeaseToken, request.LeaseToken))
-            {
-                _rows[key] = row with { Chunk = owner, Committed = true, Holder = string.Empty, LeaseUntil = default, LeaseToken = string.Empty };
+
                 RememberOwned(request.Scope, owner.Value, key.Item2);
-                status = CommitStatus.Committed;
+                return CommitStatus.AlreadyCommitted;
             }
-            else
-            {
-                status = CommitStatus.NotHeld;
-            }
-        }
 
-        // The near indexes are written after the hash is final. Doing it again on a repeated commit repairs a
-        // run that stopped half way, and adding the same id twice just replaces the entry.
-        if (status != CommitStatus.NotHeld && request.AliasOf is null && request.Fingerprint is { } fingerprint)
+            if (row.Holder == request.Holder && row.Chunk == request.Id && LeaseTokens.Matches(row.LeaseToken, request.LeaseToken))
+            {
+                return CommitStatus.Committed;
+            }
+
+            return CommitStatus.NotHeld;
+        }
+    }
+
+    private bool MarkCommitted(CommitRequest request, (string Scope, string Hash) key, ChunkId owner)
+    {
+        lock (_gate)
         {
-            if (fingerprint.HasSimHash)
+            if (!_rows.TryGetValue(key, out var row)
+                || row.Committed
+                || row.Holder != request.Holder
+                || row.Chunk != request.Id
+                || !LeaseTokens.Matches(row.LeaseToken, request.LeaseToken))
             {
-                await SimHashIndex.AddAsync(request.Id, request.Scope, fingerprint, ct).ConfigureAwait(false);
+                return false;
             }
 
-            if (fingerprint.HasMinHash)
+            _rows[key] = row with { Chunk = owner, Committed = true, Holder = string.Empty, LeaseUntil = default, LeaseToken = string.Empty };
+            RememberOwned(request.Scope, owner.Value, key.Item2);
+            return true;
+        }
+    }
+
+    private bool ReleaseHeld(CommitRequest request, (string Scope, string Hash) key)
+    {
+        lock (_gate)
+        {
+            if (!_rows.TryGetValue(key, out var row)
+                || row.Committed
+                || row.Holder != request.Holder
+                || row.Chunk != request.Id
+                || !LeaseTokens.Matches(row.LeaseToken, request.LeaseToken))
             {
-                await MinHashIndex.AddAsync(request.Id, request.Scope, fingerprint, ct).ConfigureAwait(false);
+                return false;
             }
+
+            _rows.Remove(key);
+            _textIds.Remove((request.Scope, row.TextId));
+            ForgetScopeIfEmpty(request.Scope);
+            return true;
+        }
+    }
+
+    private async ValueTask AddNearAsync(CommitRequest request, CancellationToken ct)
+    {
+        // Doing this again on a repeated commit repairs a run that stopped half way.
+        if (request.AliasOf is not null || request.Fingerprint is not { } fingerprint)
+        {
+            return;
         }
 
-        return status;
+        if (fingerprint.HasSimHash)
+        {
+            await SimHashIndex.AddAsync(request.Id, request.Scope, fingerprint, ct).ConfigureAwait(false);
+        }
+
+        if (fingerprint.HasMinHash)
+        {
+            await MinHashIndex.AddAsync(request.Id, request.Scope, fingerprint, ct).ConfigureAwait(false);
+        }
     }
 
     public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, CancellationToken ct = default)
@@ -210,24 +296,32 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
         ArgumentNullException.ThrowIfNull(exactHashes);
         ct.ThrowIfCancellationRequested();
 
-        await SimHashIndex.RemoveAsync(owner, scope, ct).ConfigureAwait(false);
-        await MinHashIndex.RemoveAsync(owner, scope, ct).ConfigureAwait(false);
-
-        var removed = 0;
-        lock (_gate)
+        await _commitGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            ThrowIfMigrating(scope);
-            foreach (var hash in exactHashes)
+            await SimHashIndex.RemoveAsync(owner, scope, ct).ConfigureAwait(false);
+            await MinHashIndex.RemoveAsync(owner, scope, ct).ConfigureAwait(false);
+
+            var removed = 0;
+            lock (_gate)
             {
-                var key = Key(scope, hash);
-                if (DropOwned(scope, owner, key))
+                ThrowIfMigrating(scope);
+                foreach (var hash in exactHashes)
                 {
-                    removed++;
+                    var key = Key(scope, hash);
+                    if (DropOwned(scope, owner, key))
+                    {
+                        removed++;
+                    }
                 }
             }
-        }
 
-        return removed;
+            return removed;
+        }
+        finally
+        {
+            _commitGate.Release();
+        }
     }
 
     public ValueTask<int> ForgetExactAsync(

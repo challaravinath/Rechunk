@@ -168,20 +168,117 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         return 1
         """;
 
+    // The last key is the scope generation. It moves on every near index write so an in flight commit can retry.
     private const string PutScript = """
+        local last = #KEYS
         redis.call('SET', KEYS[1], ARGV[1])
-        for i = 2, #KEYS do
+        for i = 2, last - 1 do
           redis.call('SADD', KEYS[i], ARGV[2])
         end
+        redis.call('INCR', KEYS[last])
         return 1
         """;
 
     private const string DeleteScript = """
+        local last = #KEYS
         local removed = redis.call('DEL', KEYS[1])
-        for i = 2, #KEYS do
+        for i = 2, last - 1 do
           redis.call('SREM', KEYS[i], ARGV[1])
         end
+        redis.call('INCR', KEYS[last])
         return removed
+        """;
+
+    // Reply is {code, generation}. 0 means the caller still holds a pending claim, 1 already committed, 2 not held.
+    private const string PeekScript = """
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'token')
+        if not row[1] then
+          return {2, '0'}
+        end
+        if row[2] == '1' then
+          if row[1] == ARGV[3] then
+            return {1, '0'}
+          end
+          return {2, '0'}
+        end
+        if row[3] == ARGV[2] and row[1] == ARGV[1] then
+          if ARGV[5] ~= '' and (row[4] or '') ~= ARGV[5] then
+            return {2, '0'}
+          end
+          return {0, redis.call('GET', KEYS[2]) or '0'}
+        end
+        return {2, '0'}
+        """;
+
+    // 0 committed, 1 already committed, 2 not held, 4 the generation moved, 5 released because a near duplicate won.
+    // A bad lease returns 2 and leaves the row alone, even when ARGV says a near duplicate was found.
+    private const string SettleScript = """
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'text', 'token')
+        if not row[1] then
+          return 2
+        end
+        if row[2] == '1' then
+          if row[1] == ARGV[3] then
+            return 1
+          end
+          return 2
+        end
+        if row[3] ~= ARGV[2] or row[1] ~= ARGV[1] then
+          return 2
+        end
+        if ARGV[5] ~= '' and (row[5] or '') ~= ARGV[5] then
+          return 2
+        end
+        local gen = redis.call('GET', KEYS[4]) or '0'
+        if gen ~= ARGV[6] then
+          return 4
+        end
+        if ARGV[7] ~= '' then
+          if row[4] and row[4] ~= '' then
+            redis.call('HDEL', KEYS[3], row[4])
+          end
+          redis.call('DEL', KEYS[1])
+          return 5
+        end
+        redis.call('HSET', KEYS[1], 'chunk', ARGV[3], 'committed', '1', 'holder', '', 'lease', '0', 'token', '')
+        redis.call('SADD', KEYS[2], ARGV[4])
+        local function put(entryIndex, id, payload, bandCount)
+          entryIndex = tonumber(entryIndex)
+          bandCount = tonumber(bandCount) or 0
+          if entryIndex == nil or entryIndex == 0 then
+            return
+          end
+          redis.call('SET', KEYS[entryIndex], payload)
+          for i = 1, bandCount do
+            redis.call('SADD', KEYS[entryIndex + i], id)
+          end
+        end
+        put(ARGV[14], ARGV[8], ARGV[9], ARGV[12])
+        put(ARGV[15], ARGV[10], ARGV[11], ARGV[13])
+        redis.call('INCR', KEYS[4])
+        return 0
+        """;
+
+    private const string RepairScript = """
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed')
+        if row[2] ~= '1' or row[1] ~= ARGV[3] then
+          return 2
+        end
+        local function put(entryIndex, id, payload, bandCount)
+          entryIndex = tonumber(entryIndex)
+          bandCount = tonumber(bandCount) or 0
+          if entryIndex == nil or entryIndex == 0 then
+            return
+          end
+          redis.call('SET', KEYS[entryIndex], payload)
+          for i = 1, bandCount do
+            redis.call('SADD', KEYS[entryIndex + i], id)
+          end
+        end
+        put(ARGV[14], ARGV[8], ARGV[9], ARGV[12])
+        put(ARGV[15], ARGV[10], ARGV[11], ARGV[13])
+        redis.call('INCR', KEYS[4])
+        return 1
         """;
 
     private readonly IConnectionMultiplexer _redis;
@@ -262,6 +359,76 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
             [_keys.Exact(request.Scope, request.ExactHash.Span), _keys.Owned(request.Scope, owner)],
             [request.Id.Value, request.Holder, owner, hashHex, request.LeaseToken ?? string.Empty]).ConfigureAwait(false);
         return (CommitStatus)(int)reply;
+    }
+
+    public async ValueTask<CommitResult> CommitExclusiveAsync(
+        CommitRequest request,
+        Func<CancellationToken, ValueTask<NearDuplicateMatch?>> decide,
+        BandWrite? simHash,
+        BandWrite? minHash,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(decide);
+        ct.ThrowIfCancellationRequested();
+        await RedisKeyedMigration.ThrowIfBusyAsync(Db, _keys, request.Scope).ConfigureAwait(false);
+
+        var owner = (request.AliasOf ?? request.Id).Value;
+        var hashHex = Convert.ToHexString(request.ExactHash.Span).ToLowerInvariant();
+        var exact = _keys.Exact(request.Scope, request.ExactHash.Span);
+        var generation = _keys.NearGeneration(request.Scope);
+        var packed = PackBands(request, exact, owner, hashHex, simHash, minHash);
+
+        for (var attempt = 0; attempt < 64; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var peek = (RedisResult[])(await Db.ScriptEvaluateAsync(
+                PeekScript,
+                [exact, generation],
+                [request.Id.Value, request.Holder, owner, hashHex, request.LeaseToken ?? string.Empty]).ConfigureAwait(false))!;
+            var code = (int)peek[0];
+            if (code == 2)
+            {
+                return new CommitResult(CommitStatus.NotHeld);
+            }
+
+            if (code == 1)
+            {
+                var repaired = (int)await Db.ScriptEvaluateAsync(RepairScript, packed.Keys, packed.Args).ConfigureAwait(false);
+                return new CommitResult(repaired == 1 ? CommitStatus.AlreadyCommitted : CommitStatus.NotHeld);
+            }
+
+            var seen = (string)peek[1]!;
+            var winner = await decide(ct).ConfigureAwait(false);
+            var args = packed.Args.ToArray();
+            args[5] = seen;
+            args[6] = winner is null || winner.Existing == request.Id ? string.Empty : winner.Existing.Value;
+            var settled = (int)await Db.ScriptEvaluateAsync(SettleScript, packed.Keys, args).ConfigureAwait(false);
+            if (settled == 4)
+            {
+                continue;
+            }
+
+            if (settled == 5 && winner is not null)
+            {
+                return new CommitResult(CommitStatus.NearDuplicate, winner.Existing, winner.Stage);
+            }
+
+            if (settled == 0)
+            {
+                return new CommitResult(CommitStatus.Committed);
+            }
+
+            if (settled == 1)
+            {
+                var repaired = (int)await Db.ScriptEvaluateAsync(RepairScript, packed.Keys, packed.Args).ConfigureAwait(false);
+                return new CommitResult(repaired == 1 ? CommitStatus.AlreadyCommitted : CommitStatus.NotHeld);
+            }
+
+            return new CommitResult(CommitStatus.NotHeld);
+        }
+
+        throw new InvalidOperationException("The commit could not be settled because other commits in this scope kept changing the near duplicate index.");
     }
 
     public async ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, DateTimeOffset now, CancellationToken ct = default)
@@ -362,13 +529,14 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
     {
         ct.ThrowIfCancellationRequested();
         await RedisKeyedMigration.ThrowIfBusyAsync(Db, _keys, scope).ConfigureAwait(false);
-        var all = new RedisKey[keys.Count + 1];
+        var all = new RedisKey[keys.Count + 2];
         all[0] = _keys.Entry(scope, kind, id);
         for (var i = 0; i < keys.Count; i++)
         {
             all[i + 1] = _keys.Band(scope, kind, keys[i]);
         }
 
+        all[^1] = _keys.NearGeneration(scope);
         await Db.ScriptEvaluateAsync(PutScript, all, [payload, id]).ConfigureAwait(false);
     }
 
@@ -377,13 +545,14 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
     {
         ct.ThrowIfCancellationRequested();
         await RedisKeyedMigration.ThrowIfBusyAsync(Db, _keys, scope).ConfigureAwait(false);
-        var all = new RedisKey[keys.Count + 1];
+        var all = new RedisKey[keys.Count + 2];
         all[0] = _keys.Entry(scope, kind, id);
         for (var i = 0; i < keys.Count; i++)
         {
             all[i + 1] = _keys.Band(scope, kind, keys[i]);
         }
 
+        all[^1] = _keys.NearGeneration(scope);
         var removed = await Db.ScriptEvaluateAsync(DeleteScript, all, [id]).ConfigureAwait(false);
         return (int)removed > 0;
     }
@@ -426,6 +595,74 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         }
 
         return found;
+    }
+
+    private (RedisKey[] Keys, RedisValue[] Args) PackBands(
+        CommitRequest request, RedisKey exact, string owner, string hashHex, BandWrite? simHash, BandWrite? minHash)
+    {
+        var scope = request.Scope;
+        var keys = new List<RedisKey>
+        {
+            exact,
+            _keys.Owned(scope, owner),
+            _keys.TextIds(scope),
+            _keys.NearGeneration(scope),
+        };
+
+        var simIndex = 0;
+        var simCount = 0;
+        string simId = string.Empty;
+        byte[] simPayload = [];
+        if (simHash is { } sim)
+        {
+            simIndex = keys.Count + 1;
+            simCount = sim.Keys.Count;
+            simId = sim.Id;
+            simPayload = sim.Payload;
+            keys.Add(_keys.Entry(scope, BandKind.SimHash, sim.Id));
+            foreach (var key in sim.Keys)
+            {
+                keys.Add(_keys.Band(scope, BandKind.SimHash, key));
+            }
+        }
+
+        var minIndex = 0;
+        var minCount = 0;
+        string minId = string.Empty;
+        byte[] minPayload = [];
+        if (minHash is { } min)
+        {
+            minIndex = keys.Count + 1;
+            minCount = min.Keys.Count;
+            minId = min.Id;
+            minPayload = min.Payload;
+            keys.Add(_keys.Entry(scope, BandKind.MinHash, min.Id));
+            foreach (var key in min.Keys)
+            {
+                keys.Add(_keys.Band(scope, BandKind.MinHash, key));
+            }
+        }
+
+        // Index 5 is the generation that was read, and index 6 is the winner id. Both are filled in per attempt.
+        RedisValue[] args =
+        [
+            request.Id.Value,
+            request.Holder,
+            owner,
+            hashHex,
+            request.LeaseToken ?? string.Empty,
+            "0",
+            string.Empty,
+            simId,
+            simPayload,
+            minId,
+            minPayload,
+            simCount,
+            minCount,
+            simIndex,
+            minIndex,
+        ];
+        return (keys.ToArray(), args);
     }
 
     public ValueTask<MigrationPreview> PreviewAsync(string userScope, ScopeKey key, RechunkOptions options, CancellationToken ct = default) =>

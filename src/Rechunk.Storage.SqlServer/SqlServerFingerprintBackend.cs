@@ -1,3 +1,6 @@
+using System.Data;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
@@ -113,6 +116,64 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         }, ct));
     }
 
+    public ValueTask<CommitResult> CommitExclusiveAsync(
+        CommitRequest request,
+        Func<CancellationToken, ValueTask<NearDuplicateMatch?>> decide,
+        BandWrite? simHash,
+        BandWrite? minHash,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(decide);
+        ct.ThrowIfCancellationRequested();
+        var owner = (request.AliasOf ?? request.Id).Value;
+        var hash = request.ExactHash.ToArray();
+
+        // Read committed, plus one application lock on the scope, so two commits cannot both decide they won
+        // and so the lock order stays the same (the scope lock, then the exact row, then band rows).
+        return new ValueTask<CommitResult>(_db.InTransactionAsync(async (connection, transaction, token) =>
+        {
+            await LockNearAsync(connection, transaction, request.Scope, token).ConfigureAwait(false);
+            var row = await ReadExactAsync(connection, transaction, request.Scope, hash, token).ConfigureAwait(false);
+            if (row is null)
+            {
+                return new CommitResult(CommitStatus.NotHeld);
+            }
+
+            var current = row.Value;
+            if (current.Committed)
+            {
+                if (current.Chunk != owner)
+                {
+                    return new CommitResult(CommitStatus.NotHeld);
+                }
+
+                await WriteBandsAsync(connection, transaction, request.Scope, simHash, minHash, token).ConfigureAwait(false);
+                return new CommitResult(CommitStatus.AlreadyCommitted);
+            }
+
+            if (current.Holder != request.Holder || current.Chunk != request.Id.Value || !LeaseTokens.Matches(current.LeaseToken, request.LeaseToken))
+            {
+                return new CommitResult(CommitStatus.NotHeld);
+            }
+
+            var winner = await decide(token).ConfigureAwait(false);
+            if (winner is not null && winner.Existing != request.Id)
+            {
+                if (!await DeletePendingAsync(connection, transaction, request, token).ConfigureAwait(false))
+                {
+                    return new CommitResult(CommitStatus.NotHeld);
+                }
+
+                return new CommitResult(CommitStatus.NearDuplicate, winner.Existing, winner.Stage);
+            }
+
+            await WriteExactAsync(connection, transaction, false, request.Scope, hash, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId, string.Empty, token).ConfigureAwait(false);
+            await WriteBandsAsync(connection, transaction, request.Scope, simHash, minHash, token).ConfigureAwait(false);
+            return new CommitResult(CommitStatus.Committed);
+        }, IsolationLevel.ReadCommitted, ct));
+    }
+
     public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, DateTimeOffset now, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -208,37 +269,8 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         ct.ThrowIfCancellationRequested();
         return new ValueTask(_db.InTransactionAsync(async (connection, transaction, token) =>
         {
-            await using (var entry = SqlServerDatabase.Command(connection, transaction,
-                "MERGE " + _db.Names.BandEntry + " WITH (HOLDLOCK) AS t " +
-                "USING (SELECT @scope AS scope, @kind AS kind, HASHBYTES('SHA2_256', @id) AS id_key) AS s " +
-                "ON t.scope = s.scope AND t.kind = s.kind AND t.id_key = s.id_key " +
-                "WHEN MATCHED THEN UPDATE SET payload = @payload " +
-                "WHEN NOT MATCHED THEN INSERT (scope, kind, id, payload) VALUES (@scope, @kind, @id, @payload);"))
-            {
-                entry.Parameters.AddWithValue("@scope", scope);
-                entry.Parameters.AddWithValue("@kind", (byte)kind);
-                entry.Parameters.AddWithValue("@id", id);
-                entry.Parameters.AddWithValue("@payload", payload);
-                await entry.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            }
-
-            if (keys.Count == 0)
-            {
-                return true;
-            }
-
-            await using var insert = SqlServerDatabase.Command(connection, transaction,
-                "BEGIN TRY " +
-                "INSERT INTO " + _db.Names.BandKey + " (scope, kind, band, [key], id_key) " +
-                "SELECT @scope, @kind, j.band, j.k, HASHBYTES('SHA2_256', @id) FROM OPENJSON(@keys) WITH (band int '$.b', k bigint '$.k') j " +
-                "WHERE NOT EXISTS (SELECT 1 FROM " + _db.Names.BandKey + " k WITH (UPDLOCK, HOLDLOCK) " +
-                "WHERE k.scope = @scope AND k.kind = @kind AND k.band = j.band AND k.[key] = j.k AND k.id_key = HASHBYTES('SHA2_256', @id)); " +
-                "END TRY BEGIN CATCH IF ERROR_NUMBER() NOT IN (2601, 2627) THROW; END CATCH");
-            insert.Parameters.AddWithValue("@scope", scope);
-            insert.Parameters.AddWithValue("@kind", (byte)kind);
-            insert.Parameters.AddWithValue("@id", id);
-            insert.Parameters.AddWithValue("@keys", KeysJson(keys));
-            await insert.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            await LockNearAsync(connection, transaction, scope, token).ConfigureAwait(false);
+            await PutBandsAsync(connection, transaction, scope, kind, id, payload, keys, token).ConfigureAwait(false);
             return true;
         }, ct));
     }
@@ -248,26 +280,112 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         ct.ThrowIfCancellationRequested();
         return new ValueTask<bool>(_db.InTransactionAsync(async (connection, transaction, token) =>
         {
-            if (keys.Count > 0)
-            {
-                await using var key = SqlServerDatabase.Command(connection, transaction,
-                    "DELETE k FROM " + _db.Names.BandKey + " k " +
-                    "INNER JOIN OPENJSON(@keys) WITH (band int '$.b', k bigint '$.k') j ON k.band = j.band AND k.[key] = j.k " +
-                    "WHERE k.scope = @scope AND k.kind = @kind AND k.id_key = HASHBYTES('SHA2_256', @id)");
-                key.Parameters.AddWithValue("@scope", scope);
-                key.Parameters.AddWithValue("@kind", (byte)kind);
-                key.Parameters.AddWithValue("@id", id);
-                key.Parameters.AddWithValue("@keys", KeysJson(keys));
-                await key.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            }
+            await LockNearAsync(connection, transaction, scope, token).ConfigureAwait(false);
+            return await DeleteBandsAsync(connection, transaction, scope, kind, id, keys, token).ConfigureAwait(false);
+        }, ct));
+    }
 
-            await using var entry = SqlServerDatabase.Command(connection, transaction,
-                "DELETE FROM " + _db.Names.BandEntry + " WHERE scope = @scope AND kind = @kind AND id_key = HASHBYTES('SHA2_256', @id) AND id = @id");
+    private async Task PutBandsAsync(
+        SqlConnection connection, SqlTransaction transaction, string scope, BandKind kind, string id, byte[] payload, IReadOnlyList<BandKey> keys, CancellationToken token)
+    {
+        await using (var entry = SqlServerDatabase.Command(connection, transaction,
+            "MERGE " + _db.Names.BandEntry + " WITH (HOLDLOCK) AS t " +
+            "USING (SELECT @scope AS scope, @kind AS kind, HASHBYTES('SHA2_256', @id) AS id_key) AS s " +
+            "ON t.scope = s.scope AND t.kind = s.kind AND t.id_key = s.id_key " +
+            "WHEN MATCHED THEN UPDATE SET payload = @payload " +
+            "WHEN NOT MATCHED THEN INSERT (scope, kind, id, payload) VALUES (@scope, @kind, @id, @payload);"))
+        {
             entry.Parameters.AddWithValue("@scope", scope);
             entry.Parameters.AddWithValue("@kind", (byte)kind);
             entry.Parameters.AddWithValue("@id", id);
-            return await entry.ExecuteNonQueryAsync(token).ConfigureAwait(false) > 0;
-        }, ct));
+            entry.Parameters.AddWithValue("@payload", payload);
+            await entry.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        }
+
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        await using var insert = SqlServerDatabase.Command(connection, transaction,
+            "BEGIN TRY " +
+            "INSERT INTO " + _db.Names.BandKey + " (scope, kind, band, [key], id_key) " +
+            "SELECT @scope, @kind, j.band, j.k, HASHBYTES('SHA2_256', @id) FROM OPENJSON(@keys) WITH (band int '$.b', k bigint '$.k') j " +
+            "WHERE NOT EXISTS (SELECT 1 FROM " + _db.Names.BandKey + " k WITH (UPDLOCK, HOLDLOCK) " +
+            "WHERE k.scope = @scope AND k.kind = @kind AND k.band = j.band AND k.[key] = j.k AND k.id_key = HASHBYTES('SHA2_256', @id)); " +
+            "END TRY BEGIN CATCH IF ERROR_NUMBER() NOT IN (2601, 2627) THROW; END CATCH");
+        insert.Parameters.AddWithValue("@scope", scope);
+        insert.Parameters.AddWithValue("@kind", (byte)kind);
+        insert.Parameters.AddWithValue("@id", id);
+        insert.Parameters.AddWithValue("@keys", KeysJson(keys));
+        await insert.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+    }
+
+    private async Task<bool> DeleteBandsAsync(
+        SqlConnection connection, SqlTransaction transaction, string scope, BandKind kind, string id, IReadOnlyList<BandKey> keys, CancellationToken token)
+    {
+        if (keys.Count > 0)
+        {
+            await using var key = SqlServerDatabase.Command(connection, transaction,
+                "DELETE k FROM " + _db.Names.BandKey + " k " +
+                "INNER JOIN OPENJSON(@keys) WITH (band int '$.b', k bigint '$.k') j ON k.band = j.band AND k.[key] = j.k " +
+                "WHERE k.scope = @scope AND k.kind = @kind AND k.id_key = HASHBYTES('SHA2_256', @id)");
+            key.Parameters.AddWithValue("@scope", scope);
+            key.Parameters.AddWithValue("@kind", (byte)kind);
+            key.Parameters.AddWithValue("@id", id);
+            key.Parameters.AddWithValue("@keys", KeysJson(keys));
+            await key.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        }
+
+        await using var entry = SqlServerDatabase.Command(connection, transaction,
+            "DELETE FROM " + _db.Names.BandEntry + " WHERE scope = @scope AND kind = @kind AND id_key = HASHBYTES('SHA2_256', @id) AND id = @id");
+        entry.Parameters.AddWithValue("@scope", scope);
+        entry.Parameters.AddWithValue("@kind", (byte)kind);
+        entry.Parameters.AddWithValue("@id", id);
+        return await entry.ExecuteNonQueryAsync(token).ConfigureAwait(false) > 0;
+    }
+
+    private async Task WriteBandsAsync(
+        SqlConnection connection, SqlTransaction transaction, string scope, BandWrite? simHash, BandWrite? minHash, CancellationToken token)
+    {
+        if (simHash is { } sim)
+        {
+            await PutBandsAsync(connection, transaction, scope, BandKind.SimHash, sim.Id, sim.Payload, sim.Keys, token).ConfigureAwait(false);
+        }
+
+        if (minHash is { } min)
+        {
+            await PutBandsAsync(connection, transaction, scope, BandKind.MinHash, min.Id, min.Payload, min.Keys, token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> DeletePendingAsync(SqlConnection connection, SqlTransaction transaction, CommitRequest request, CancellationToken token)
+    {
+        await using var command = SqlServerDatabase.Command(connection, transaction,
+            "DELETE FROM " + _db.Names.Exact + " WHERE scope = @scope AND hash = @hash AND committed = 0 AND holder = @holder AND chunk = @chunk AND (@token = N'' OR lease_token = @token)");
+        command.Parameters.AddWithValue("@scope", request.Scope);
+        command.Parameters.AddWithValue("@hash", request.ExactHash.ToArray());
+        command.Parameters.AddWithValue("@holder", request.Holder);
+        command.Parameters.AddWithValue("@chunk", request.Id.Value);
+        command.Parameters.AddWithValue("@token", request.LeaseToken ?? string.Empty);
+        return await command.ExecuteNonQueryAsync(token).ConfigureAwait(false) > 0;
+    }
+
+    private async Task LockNearAsync(SqlConnection connection, SqlTransaction transaction, string scope, CancellationToken ct)
+    {
+        var resource = "near/" + _db.Names.BandEntry + "/" + scope;
+        if (resource.Length > 255)
+        {
+            resource = "near/" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(resource)));
+        }
+
+        await using var command = SqlServerDatabase.Command(connection, transaction, """
+            DECLARE @result int;
+            EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 15000;
+            IF @result < 0 THROW 50001, N'Could not lock the scope.', 1;
+            """);
+        command.Parameters.AddWithValue("@resource", resource);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     public async ValueTask<byte[]?> GetAsync(string scope, BandKind kind, string id, CancellationToken ct = default)
