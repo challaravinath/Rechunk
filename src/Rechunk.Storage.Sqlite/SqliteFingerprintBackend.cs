@@ -35,6 +35,7 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         ct.ThrowIfCancellationRequested();
         request.CheckVersions();
         var until = now + request.Lease;
+        var freshToken = LeaseTokens.New();
 
         var result = _db.InTransaction(connection =>
         {
@@ -43,8 +44,8 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
             var row = ReadRow(connection, request.Scope, request.ExactHash.Span);
             if (row is null)
             {
-                Write(connection, "INSERT", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value);
-                return new ClaimResult(ClaimStatus.Claimed, request.Id, until);
+                Write(connection, "INSERT", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, freshToken);
+                return new ClaimResult(ClaimStatus.Claimed, request.Id, until, freshToken);
             }
 
             var current = row.Value;
@@ -60,14 +61,15 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
 
             if (current.Holder == request.Holder && current.Chunk == request.Id.Value)
             {
-                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value);
-                return new ClaimResult(ClaimStatus.Renewed, request.Id, until);
+                var token = string.IsNullOrEmpty(current.LeaseToken) ? freshToken : current.LeaseToken;
+                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, token);
+                return new ClaimResult(ClaimStatus.Renewed, request.Id, until, token);
             }
 
             if (current.LeaseUntil <= now.UtcTicks)
             {
-                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value);
-                return new ClaimResult(ClaimStatus.TakenOver, request.Id, until);
+                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, freshToken);
+                return new ClaimResult(ClaimStatus.TakenOver, request.Id, until, freshToken);
             }
 
             return new ClaimResult(ClaimStatus.InFlight, new ChunkId(current.Chunk), new DateTimeOffset(current.LeaseUntil, TimeSpan.Zero));
@@ -97,9 +99,9 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
                 return current.Chunk == owner ? CommitStatus.AlreadyCommitted : CommitStatus.NotHeld;
             }
 
-            if (current.Holder == request.Holder && current.Chunk == request.Id.Value)
+            if (current.Holder == request.Holder && current.Chunk == request.Id.Value && LeaseTokens.Matches(current.LeaseToken, request.LeaseToken))
             {
-                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId);
+                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId, string.Empty);
                 return CommitStatus.Committed;
             }
 
@@ -107,6 +109,36 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         });
 
         return ValueTask.FromResult(result);
+    }
+
+    public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(request.LeaseToken) || request.Lease <= TimeSpan.Zero)
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        var until = now + request.Lease;
+        var updated = _db.InTransaction(connection =>
+        {
+            SqliteKeyedMigration.ThrowIfBusy(connection, request.Scope);
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE rechunk_exact
+                SET lease_until = $lease
+                WHERE scope = $scope AND hash = $hash AND committed = 0 AND holder = $holder AND chunk = $chunk AND lease_token = $token
+                """;
+            command.Parameters.AddWithValue("$lease", until.UtcTicks);
+            command.Parameters.AddWithValue("$scope", request.Scope);
+            command.Parameters.AddWithValue("$hash", request.ExactHash.ToArray());
+            command.Parameters.AddWithValue("$holder", request.Holder);
+            command.Parameters.AddWithValue("$chunk", request.Id.Value);
+            command.Parameters.AddWithValue("$token", request.LeaseToken);
+            return command.ExecuteNonQuery() > 0;
+        });
+        return ValueTask.FromResult(updated);
     }
 
     public ValueTask<bool> ReleaseAsync(ReleaseRequest request, CancellationToken ct = default)
@@ -119,11 +151,12 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         SqliteKeyedMigration.ThrowIfBusy(connection, request.Scope);
         using var command = connection.CreateCommand();
         command.CommandText =
-            "DELETE FROM rechunk_exact WHERE scope = $scope AND hash = $hash AND committed = 0 AND holder = $holder AND chunk = $chunk";
+            "DELETE FROM rechunk_exact WHERE scope = $scope AND hash = $hash AND committed = 0 AND holder = $holder AND chunk = $chunk AND ($token = '' OR lease_token = $token)";
         command.Parameters.AddWithValue("$scope", request.Scope);
         command.Parameters.AddWithValue("$hash", request.ExactHash.ToArray());
         command.Parameters.AddWithValue("$holder", request.Holder);
         command.Parameters.AddWithValue("$chunk", request.Id.Value);
+        command.Parameters.AddWithValue("$token", request.LeaseToken ?? string.Empty);
         return ValueTask.FromResult(command.ExecuteNonQuery() > 0);
     }
 
@@ -326,7 +359,7 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
     public ValueTask CompleteAsync(string userScope, int keyVersion, CancellationToken ct = default) =>
         _migration.CompleteAsync(userScope, keyVersion, ct);
 
-    private readonly record struct Row(string Chunk, bool Committed, string Holder, long LeaseUntil, int HashVersion, int KeyVersion, string TextId);
+    private readonly record struct Row(string Chunk, bool Committed, string Holder, long LeaseUntil, int HashVersion, int KeyVersion, string TextId, string LeaseToken);
 
     private static void EnsureScope(SqliteConnection connection, ClaimRequest request)
     {
@@ -384,7 +417,7 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
     {
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT chunk, committed, holder, lease_until, hash_version, key_version, text_id
+            SELECT chunk, committed, holder, lease_until, hash_version, key_version, text_id, lease_token
             FROM rechunk_exact WHERE scope = $scope AND hash = $hash
             """;
         command.Parameters.AddWithValue("$scope", scope);
@@ -398,23 +431,24 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
                 reader.GetInt64(3),
                 reader.GetInt32(4),
                 reader.GetInt32(5),
-                reader.IsDBNull(6) ? string.Empty : reader.GetString(6))
+                reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
+                reader.IsDBNull(7) ? string.Empty : reader.GetString(7))
             : null;
     }
 
     private static void Write(
         SqliteConnection connection, string verb, string scope, ReadOnlySpan<byte> hash, string chunk, bool committed, string holder, DateTimeOffset until,
-        int hashVersion, int keyVersion, string textId)
+        int hashVersion, int keyVersion, string textId, string leaseToken)
     {
         using var command = connection.CreateCommand();
         command.CommandText = verb == "INSERT"
             ? """
-              INSERT INTO rechunk_exact (scope, hash, chunk, committed, holder, lease_until, hash_version, key_version, text_id)
-              VALUES ($scope, $hash, $chunk, $committed, $holder, $lease, $hashVersion, $keyVersion, $text)
+              INSERT INTO rechunk_exact (scope, hash, chunk, committed, holder, lease_until, hash_version, key_version, text_id, lease_token)
+              VALUES ($scope, $hash, $chunk, $committed, $holder, $lease, $hashVersion, $keyVersion, $text, $token)
               """
             : """
               UPDATE rechunk_exact
-              SET chunk = $chunk, committed = $committed, holder = $holder, lease_until = $lease, text_id = $text
+              SET chunk = $chunk, committed = $committed, holder = $holder, lease_until = $lease, text_id = $text, lease_token = $token
               WHERE scope = $scope AND hash = $hash
               """;
         command.Parameters.AddWithValue("$scope", scope);
@@ -426,6 +460,7 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         command.Parameters.AddWithValue("$hashVersion", hashVersion);
         command.Parameters.AddWithValue("$keyVersion", keyVersion);
         command.Parameters.AddWithValue("$text", textId);
+        command.Parameters.AddWithValue("$token", leaseToken);
         command.ExecuteNonQuery();
     }
 }

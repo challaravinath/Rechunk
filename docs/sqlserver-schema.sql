@@ -17,6 +17,7 @@ BEGIN
         committed     BIT            NOT NULL,
         holder        NVARCHAR(400)  NOT NULL,
         lease_until   BIGINT         NOT NULL,
+        lease_token   NVARCHAR(64)   NOT NULL CONSTRAINT df_exact_lease_token DEFAULT N'',
         hash_version  INT            NOT NULL,
         key_version   INT            NOT NULL,
         text_id       NVARCHAR(MAX)  NOT NULL,
@@ -30,6 +31,9 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_exact_owner' AND obje
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_exact_text' AND object_id = OBJECT_ID(N'rechunk.exact'))
     CREATE INDEX ix_exact_text ON [rechunk].[exact] (scope, text_key) WHERE text_id <> N'';
+
+IF COL_LENGTH(N'rechunk.exact', N'lease_token') IS NULL
+    ALTER TABLE [rechunk].[exact] ADD lease_token NVARCHAR(64) NOT NULL CONSTRAINT df_exact_lease_token DEFAULT N'';
 
 IF OBJECT_ID(N'rechunk.scope_version', N'U') IS NULL
 BEGIN
