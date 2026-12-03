@@ -7,6 +7,12 @@ All notable changes to Rechunk are listed here.
 ### Resumable erasure
 Erasure by subject, document, source or chunk id now stores a plan before it deletes anything. The plan freezes the chunk ids, documents and subject id it captured. While that plan is unfinished, a revision that would write one of them back is refused. Deletes run in batches, and each finished batch is written back to the plan. If the vector store throws, or the process stops, the plan is still there. `ListIncompleteErasuresAsync` finds it, and `ResumeErasureAsync` continues with the chunks that are left. `ConfirmErasureAsync` marks the plan finished, writes the audit event, and signs the HMAC-SHA256 receipt only after every planned delete has succeeded. Resuming or confirming a finished plan returns that same receipt and does not delete again. `EraseAsync`, `EraseChunksAsync`, `EraseTextAsync`, `EraseFindingsAsync` and `EraseSubjectAsync` run the three steps themselves. In memory, SQLite, Redis and SQL Server all store the plan. An existing SQLite or SQL Server database gains the plan tables the next time it is opened.
 
+### Expired claims
+`ListExpiredClaimsAsync` and `RemoveExpiredClaimAsync` read and drop pending claims whose lease has ended. `ChunkIngestor.SweepExpiredClaimsAsync` deletes those chunk ids from `IVectorSink` first, and drops the claim only after that delete succeeds. A committed chunk, and a claim that is still inside its lease, are left alone. If the vector delete fails, the claim stays so the sweep can be tried again.
+
+### Key versions on receipts
+`IKeyProvider.GetVersionAsync` loads a scope key by version, including one that is no longer current. `LocalWrappedKeyProvider.RotateAsync` and `AzureKeyVaultKeyProvider.RotateAsync` save the next version and keep the previous wrapped record. `ErasureReceipts.VerifyAsync` checks a receipt with the key version written on it, so a receipt signed before rotation still verifies. `VerifyErasureReceiptAsync` does the same. Rotation does not rewrite chunk ids or fingerprint rows. A scope that already has rows stays on the key version of those rows.
+
 ### Lease renewal
 A claim now carries a lease token. `TryRenewLeaseAsync` extends that claim only when the token still matches. Commit and release do the same when a token is passed, so a worker that lost the lease cannot clear a newer one. SQLite and SQL Server add a `lease_token` column to an existing exact table. The ingestor renews claims while embedding, at one third of the lease, unless `Store.AutoRenewLeases` is set false.
 

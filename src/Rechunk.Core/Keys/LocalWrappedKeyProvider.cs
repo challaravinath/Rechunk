@@ -16,6 +16,7 @@ public sealed class LocalWrappedKeyProvider : IKeyProvider, IDisposable
     private readonly IWrappedKeyStore _store;
     private readonly object _gate = new();
     private readonly Dictionary<string, ScopeKey> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Scope, int Version), ScopeKey> _versions = new();
     private bool _disposed;
 
     public LocalWrappedKeyProvider(ReadOnlyMemory<byte> wrappingKey, IWrappedKeyStore store)
@@ -71,6 +72,51 @@ public sealed class LocalWrappedKeyProvider : IKeyProvider, IDisposable
         }
     }
 
+    /// <summary>
+    /// Saves a new random key as the next version and keeps the previous one.
+    /// Receipts signed with the previous version can still be checked.
+    /// The new key is the one <see cref="GetRequiredAsync"/> returns after this.
+    /// A scope that already has fingerprint rows stays on the key version of those rows.
+    /// A later write that carries the new version is refused until that scope is migrated.
+    /// </summary>
+    public async ValueTask<ScopeKey> RotateAsync(string scope, CancellationToken ct = default)
+    {
+        RequireScope(scope);
+        ThrowIfDisposed();
+        var current = await GetRequiredAsync(scope, ct).ConfigureAwait(false);
+        if (current.Version == int.MaxValue)
+        {
+            throw new InvalidOperationException("This scope key has no higher version.");
+        }
+
+        var material = new byte[ScopeKey.MaterialLength];
+        RandomNumberGenerator.Fill(material);
+        try
+        {
+            var record = Wrap(scope, current.Version + 1, material);
+            if (!await _store.TryRotateAsync(record, current.Version, ct).ConfigureAwait(false))
+            {
+                ForgetCurrent(scope);
+                var raced = await GetRequiredAsync(scope, ct).ConfigureAwait(false);
+                if (raced.Version == current.Version)
+                {
+                    throw new InvalidOperationException("This key store does not keep older versions, so the scope key was not rotated.");
+                }
+
+                return raced;
+            }
+
+            var key = new ScopeKey(current.Version + 1, material);
+            RememberVersion(scope, current);
+            Remember(scope, key);
+            return key;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(material);
+        }
+    }
+
     public async ValueTask<ScopeKey> GetRequiredAsync(string scope, CancellationToken ct = default)
     {
         RequireScope(scope);
@@ -88,6 +134,39 @@ public sealed class LocalWrappedKeyProvider : IKeyProvider, IDisposable
         }
 
         return key;
+    }
+
+    public async ValueTask<ScopeKey?> GetVersionAsync(string scope, int version, CancellationToken ct = default)
+    {
+        RequireScope(scope);
+        if (version < 1)
+        {
+            return null;
+        }
+
+        if (TryGetVersion(scope, version, out var cached))
+        {
+            return cached;
+        }
+
+        ThrowIfDisposed();
+        var record = await _store.ReadVersionAsync(scope, version, ct).ConfigureAwait(false);
+        if (record is null)
+        {
+            return null;
+        }
+
+        var material = Unwrap(record);
+        try
+        {
+            var key = new ScopeKey(record.Version, material);
+            RememberVersion(scope, key);
+            return key;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(material);
+        }
     }
 
     public bool TryGetCached(string scope, out ScopeKey key)
@@ -115,6 +194,7 @@ public sealed class LocalWrappedKeyProvider : IKeyProvider, IDisposable
 
             _disposed = true;
             _cache.Clear();
+            _versions.Clear();
             // Only the wrapping key belongs solely to this object. Scope keys already returned
             // share their bytes with the caller, so clearing them here would wipe a live key
             // and leave the HMAC schedule behind.
@@ -150,6 +230,38 @@ public sealed class LocalWrappedKeyProvider : IKeyProvider, IDisposable
             ThrowIfDisposed();
             // Do not clear the previous key. Another caller may still hold that ScopeKey.
             _cache[scope] = key;
+            _versions[(scope, key.Version)] = key;
+        }
+    }
+
+    private void RememberVersion(string scope, ScopeKey key)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            _versions[(scope, key.Version)] = key;
+        }
+    }
+
+    private bool TryGetVersion(string scope, int version, out ScopeKey key)
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                key = default;
+                return false;
+            }
+
+            return _versions.TryGetValue((scope, version), out key);
+        }
+    }
+
+    private void ForgetCurrent(string scope)
+    {
+        lock (_gate)
+        {
+            _cache.Remove(scope);
         }
     }
 

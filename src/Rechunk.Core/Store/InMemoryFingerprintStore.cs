@@ -371,6 +371,84 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
         }
     }
 
+    public ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (take < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(take), "Take has to be at least 1.");
+        }
+
+        if (scope is not null && string.IsNullOrWhiteSpace(scope))
+        {
+            throw new ArgumentException("Scope cannot be empty.", nameof(scope));
+        }
+
+        lock (_gate)
+        {
+            if (scope is not null)
+            {
+                ThrowIfMigrating(scope);
+            }
+
+            var found = new List<ExpiredClaim>();
+            foreach (var pair in _rows)
+            {
+                var row = pair.Value;
+                if (row.Committed || row.LeaseUntil > now)
+                {
+                    continue;
+                }
+
+                if (scope is not null && !string.Equals(pair.Key.Scope, scope, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                found.Add(new ExpiredClaim(
+                    pair.Key.Scope,
+                    row.Chunk,
+                    Convert.FromHexString(pair.Key.Hash),
+                    row.Holder,
+                    row.LeaseToken,
+                    row.LeaseUntil));
+            }
+
+            IReadOnlyList<ExpiredClaim> page = found
+                .OrderBy(c => c.Scope, StringComparer.Ordinal)
+                .ThenBy(c => c.Id.Value, StringComparer.Ordinal)
+                .Take(take)
+                .ToList();
+            return ValueTask.FromResult(page);
+        }
+    }
+
+    public ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ct.ThrowIfCancellationRequested();
+        var key = Key(claim.Scope, claim.ExactHash);
+        lock (_gate)
+        {
+            ThrowIfMigrating(claim.Scope);
+            if (!_rows.TryGetValue(key, out var row)
+                || row.Committed
+                || row.LeaseUntil > now
+                || row.Chunk != claim.Id
+                || row.Holder != claim.Holder
+                || !string.Equals(row.LeaseToken ?? string.Empty, claim.LeaseToken ?? string.Empty, StringComparison.Ordinal))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            _rows.Remove(key);
+            _textIds.Remove((claim.Scope, row.TextId));
+            ForgetScopeIfEmpty(claim.Scope);
+            return ValueTask.FromResult(true);
+        }
+    }
+
     private ValueTask<ChunkId?> FindCommitted(string scope, ReadOnlyMemory<byte> hash, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

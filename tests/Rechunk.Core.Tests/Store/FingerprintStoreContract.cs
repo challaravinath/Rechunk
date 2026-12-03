@@ -1178,6 +1178,196 @@ public abstract class FingerprintStoreContract : IDisposable
         return await store.CommitAsync(report.Claims.Single().ToCommit());
     }
 
+    [SkippableFact]
+    public async Task An_expired_pending_claim_can_be_listed_and_removed_and_a_live_or_committed_one_cannot()
+    {
+        var store = Store();
+        var expired = Claim("old", "w1", lease: 30);
+        var live = Claim("live", "w1", lease: 120);
+        var kept = Claim("kept", "w1", lease: 30);
+        await store.ClaimAsync(expired);
+        await store.ClaimAsync(live);
+        await store.ClaimAsync(kept);
+        await store.CommitAsync(Commit(kept));
+        await store.ClaimAsync(Claim("other", "w1", "tenant-b", 30));
+        Clock.Advance(TimeSpan.FromSeconds(31));
+
+        var listed = await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10);
+        var row = Assert.Single(listed);
+        Assert.Equal(new ChunkId("id-old"), row.Id);
+        Assert.Equal(expired.ExactHash.ToArray(), row.ExactHash);
+        Assert.Equal("w1", row.Holder);
+        Assert.False(string.IsNullOrEmpty(row.LeaseToken));
+        Assert.Single(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 1));
+
+        var everywhere = await store.ListExpiredClaimsAsync(null, Clock.GetUtcNow(), 10);
+        Assert.Equal(new[] { "id-old", "id-other" }, everywhere.Select(c => c.Id.Value).OrderBy(id => id, StringComparer.Ordinal).ToArray());
+
+        Assert.False(await store.RemoveExpiredClaimAsync(row with { LeaseToken = "not-the-token" }, Clock.GetUtcNow()));
+        Assert.Single(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+
+        var committedCopy = row with { };
+        await store.CommitAsync(Commit(expired));
+        Assert.False(await store.RemoveExpiredClaimAsync(committedCopy, Clock.GetUtcNow()));
+        Assert.Equal(kept.Id, await store.Exact.FindAsync(Scope, kept.ExactHash));
+        Assert.Equal(expired.Id, await store.Exact.FindAsync(Scope, expired.ExactHash));
+        await store.ReleaseAsync(Release(expired));
+        Assert.Equal(expired.Id, await store.Exact.FindAsync(Scope, expired.ExactHash));
+
+        var fresh = Claim("fresh", "w1", lease: 30);
+        var freshClaim = await store.ClaimAsync(fresh);
+        Clock.Advance(TimeSpan.FromSeconds(31));
+        var freshRow = Assert.Single(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+        Assert.True(await store.RemoveExpiredClaimAsync(freshRow, Clock.GetUtcNow()));
+        Assert.Empty(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+        Assert.Null(await store.Exact.FindAsync(Scope, fresh.ExactHash));
+        Assert.Equal(ClaimStatus.InFlight, (await store.ClaimAsync(Claim("live", "w2"))).Status);
+        Assert.Equal(kept.Id, await store.Exact.FindAsync(Scope, kept.ExactHash));
+        Assert.Single(await store.ListExpiredClaimsAsync("tenant-b", Clock.GetUtcNow(), 10));
+        Assert.False(string.IsNullOrEmpty(freshClaim.LeaseToken));
+    }
+
+    [SkippableFact]
+    public async Task A_renewed_lease_is_not_expired_and_a_taken_over_claim_is_not_removed_as_the_old_one()
+    {
+        var store = Store();
+        var claim = Claim("renew", "w1", lease: 60);
+        var first = await store.ClaimAsync(claim);
+        Clock.Advance(TimeSpan.FromSeconds(50));
+        Assert.True(await store.TryRenewLeaseAsync(Renew(claim, first.LeaseToken!)));
+        Clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.Empty(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+
+        var old = Claim("gone", "w1", lease: 30);
+        await store.ClaimAsync(old);
+        Clock.Advance(TimeSpan.FromSeconds(31));
+        var listed = Assert.Single(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+        var taken = await store.ClaimAsync(Claim("gone", "w2", lease: 60));
+        Assert.Equal(ClaimStatus.TakenOver, taken.Status);
+        Assert.False(await store.RemoveExpiredClaimAsync(listed, Clock.GetUtcNow()));
+        Assert.Equal(ClaimStatus.InFlight, (await store.ClaimAsync(Claim("gone", "w3"))).Status);
+        Assert.Empty(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+    }
+
+    [SkippableFact]
+    public async Task A_crash_after_the_vector_write_and_before_commit_is_cleared_by_the_expired_claim_sweep()
+    {
+        var store = Store();
+        var sink = new RecordingSink();
+        var embedder = new ScriptedEmbedder();
+        var letters = new InMemoryDeadLetterStore();
+        var subjects = new InMemorySubjectIndex();
+        var wrapping = Enumerable.Repeat((byte)9, 32).ToArray();
+        using var keys = new LocalWrappedKeyProvider(wrapping, new InMemoryWrappedKeyStore());
+        await keys.CreateAsync(Scope);
+        var pipeline = RechunkPipeline.CreateBuilder()
+            .UseKeyProvider(keys)
+            .UseSubjectIndex(subjects)
+            .UseFingerprintStore(store)
+            .Configure(o =>
+            {
+                o.Failures.MaxAttempts = 1;
+                o.Failures.RetryDelay = TimeSpan.Zero;
+                o.Store.AutoRenewLeases = false;
+                o.Store.LeaseDuration = TimeSpan.FromSeconds(60);
+            })
+            .Build();
+        var ingestor = new ChunkIngestor(pipeline, embedder, sink, letters, time: Clock);
+        var subject = new SubjectRef(SubjectKinds.Customer, "cust-crash");
+        var kept = TestText.Paragraph(11, 40);
+        var orphanText = TestText.Paragraph(12, 40);
+
+        var stored = await ingestor.IngestAsync(new IngestRequest(
+            Scope, new DocumentId("doc-1"), new[] { new ChunkInput(0, kept) { Subjects = new[] { subject } } }, "worker-a"));
+        Assert.Equal(1, stored.Embedded);
+        var keptId = stored.Outcomes[0].Id;
+
+        var report = await pipeline.DeduplicateAsync(
+            Scope,
+            new[] { new ChunkInput(0, orphanText) { Subjects = new[] { subject } } },
+            new DedupClaimOptions("worker-b", TimeSpan.FromSeconds(60)));
+        var decision = Assert.Single(report.Decisions);
+        Assert.NotNull(decision.Claim);
+        var vector = (await embedder.EmbedAsync(new[] { decision.Input.Text }))[0];
+        await sink.UpsertAsync(new[]
+        {
+            new EmbeddedChunk(decision.Id, new DocumentId("doc-1"), 1, decision.Input.Text, vector, embedder.ModelId, Scope, decision.Language),
+        });
+
+        Assert.Contains(keptId.Value, sink.StoredIds);
+        Assert.Contains(decision.Id.Value, sink.StoredIds);
+        Assert.Null(await store.Exact.FindAsync(Scope, decision.Claim!.ExactHash));
+        Clock.Advance(TimeSpan.FromSeconds(61));
+        var pending = await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10);
+        Assert.Contains(pending, claim => claim.Id == decision.Id);
+        Assert.DoesNotContain(pending, claim => claim.Id == keptId);
+
+        var sweep = await ingestor.SweepExpiredClaimsAsync(Scope);
+        Assert.Equal(1, sweep.ClaimsRemoved);
+        Assert.Equal(0, sweep.Failed);
+        Assert.DoesNotContain(decision.Id.Value, sink.StoredIds);
+        Assert.Contains(keptId.Value, sink.StoredIds);
+        Assert.Empty(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+        Assert.Null(await store.Exact.FindAsync(Scope, decision.Claim.ExactHash));
+        Assert.Equal(1, (await pipeline.AccessReportAsync(Scope, subject)).ChunkCount);
+
+        var receipt = await pipeline.EraseSubjectAsync(Scope, subject);
+        Assert.True(receipt.Available);
+        Assert.Contains(keptId.Value, receipt.ChunkIds);
+        Assert.DoesNotContain(decision.Id.Value, receipt.ChunkIds);
+        if (receipt.ChunkIds.Count > 0)
+        {
+            await sink.DeleteAsync(Scope, receipt.ChunkIds.Select(id => new ChunkId(id)).ToList());
+        }
+
+        Assert.Empty(sink.StoredIds);
+        Assert.Equal(0, (await pipeline.AccessReportAsync(Scope, subject)).ChunkCount);
+        Assert.Empty(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+        Assert.Null(await store.Exact.FindAsync(Scope, decision.Claim.ExactHash));
+
+        var keptAgain = await pipeline.DeduplicateAsync(Scope, new[] { new ChunkInput(0, kept) }, new DedupClaimOptions("check", TimeSpan.FromSeconds(30)));
+        var orphanAgain = await pipeline.DeduplicateAsync(Scope, new[] { new ChunkInput(0, orphanText) }, new DedupClaimOptions("check", TimeSpan.FromSeconds(30)));
+        Assert.Equal(DedupOutcome.Unique, keptAgain.Decisions[0].Outcome);
+        Assert.Equal(DedupOutcome.Unique, orphanAgain.Decisions[0].Outcome);
+        await store.ReleaseAsync(keptAgain.Decisions[0].Claim!.ToRelease());
+        await store.ReleaseAsync(orphanAgain.Decisions[0].Claim!.ToRelease());
+        Assert.Empty(await store.ListExpiredClaimsAsync(null, Clock.GetUtcNow(), 10));
+        Assert.Equal(0, await subjects.CountAsync(Scope));
+    }
+
+    [SkippableFact]
+    public async Task A_failed_vector_delete_leaves_the_expired_claim_so_the_sweep_can_run_again()
+    {
+        var store = Store();
+        var sink = new RecordingSink { OnDelete = _ => new IOException("vector store is down") };
+        var pipeline = RechunkPipeline.CreateBuilder()
+            .UseFingerprintStore(store)
+            .Configure(o => o.Store.AutoRenewLeases = false)
+            .Build();
+        var ingestor = new ChunkIngestor(pipeline, new ScriptedEmbedder(), sink, new InMemoryDeadLetterStore(), time: Clock);
+        var claim = Claim("orphan", "w1", lease: 30);
+        var won = await store.ClaimAsync(claim);
+        await sink.UpsertAsync(new[]
+        {
+            new EmbeddedChunk(claim.Id, new DocumentId("doc-1"), 1, "orphan", new float[] { 1 }, "test-model", Scope, null),
+        });
+        Clock.Advance(TimeSpan.FromSeconds(31));
+
+        var blocked = await ingestor.SweepExpiredClaimsAsync(Scope);
+        Assert.Equal(0, blocked.ClaimsRemoved);
+        Assert.True(blocked.Failed > 0);
+        Assert.Contains(claim.Id.Value, sink.StoredIds);
+        Assert.Equal(won.LeaseToken, Assert.Single(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10)).LeaseToken);
+
+        sink.OnDelete = null;
+        var cleared = await ingestor.SweepExpiredClaimsAsync(Scope);
+        Assert.Equal(1, cleared.ClaimsRemoved);
+        Assert.Equal(0, cleared.Failed);
+        Assert.DoesNotContain(claim.Id.Value, sink.StoredIds);
+        Assert.Empty(await store.ListExpiredClaimsAsync(Scope, Clock.GetUtcNow(), 10));
+        Assert.Null(await store.Exact.FindAsync(Scope, claim.ExactHash));
+    }
+
     private ChunkIngestor CheckedIngestor(
         IFingerprintStore store, IChunkEmbedder embedder, RecordingSink sink, IDeadLetterStore deadLetters, InMemoryAuditLog? audit)
     {
