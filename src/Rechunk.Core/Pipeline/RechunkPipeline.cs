@@ -378,7 +378,9 @@ public sealed partial class RechunkPipeline
                 batchIds.Add(id.Value);
                 if (embedded)
                 {
-                    claim = new ChunkClaim(scope, id, fingerprint.ExactHash, holder, fingerprint, LeaseToken: claimed.LeaseToken);
+                    claim = new ChunkClaim(
+                        scope, id, fingerprint.ExactHash, holder, fingerprint,
+                        LeaseToken: claimed.LeaseToken, CheckNearDuplicates: skipNearDuplicates);
                     batchEmbedded.Add(id.Value);
                     AddToNearIndexes(id, scope, fingerprint, dryRunSimHash, dryRunMinHash);
                 }

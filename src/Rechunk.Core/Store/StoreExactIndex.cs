@@ -36,7 +36,7 @@ internal sealed class StoreExactIndex : IExactHashIndex
         }
 
         var commit = await _store.CommitAsync(new CommitRequest(scope, id, exactHash, holder), ct).ConfigureAwait(false);
-        return commit == CommitStatus.NotHeld
+        return commit.Status == CommitStatus.NotHeld
             ? new ExactAddResult(claim.Owner, false)
             : new ExactAddResult(id, true);
     }
