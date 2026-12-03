@@ -47,6 +47,12 @@ public interface IFingerprintBackend : IBandStorage
     /// <summary>Has to be atomic: with many callers for the same hash, exactly one of them wins.</summary>
     ValueTask<ClaimResult> ClaimAsync(ClaimRequest request, DateTimeOffset now, CancellationToken ct = default);
 
+    /// <summary>
+    /// Extends a pending claim. Succeeds only when the row is still pending and the lease token is the one
+    /// handed out for this claim. <paramref name="now"/> is the caller's clock, as with ClaimAsync.
+    /// </summary>
+    ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, DateTimeOffset now, CancellationToken ct = default);
+
     /// <summary>Only the exact hash row. The near indexes are not touched here.</summary>
     ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default);
 

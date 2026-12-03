@@ -3,7 +3,7 @@
 -- The script is safe to run more than once. It does not create foreign keys.
 -- Long ids are stored in full and indexed by a SHA-256 of the text, because a SQL index key cannot hold them.
 -- Text columns added for the subject index, wrapped keys, audit log and dead letters use Latin1_General_BIN2,
--- so equality and ordering match an ordinal comparison. The fingerprint and revision tables are unchanged.
+-- so equality and ordering match an ordinal comparison. An older exact table gains lease_token when this script runs.
 
 IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'{{SCHEMA}}')
     EXEC(N'CREATE SCHEMA [{{SCHEMA}}]');
@@ -18,6 +18,7 @@ BEGIN
         committed     BIT            NOT NULL,
         holder        NVARCHAR(400)  NOT NULL,
         lease_until   BIGINT         NOT NULL,
+        lease_token   NVARCHAR(64)   NOT NULL CONSTRAINT df_exact_lease_token DEFAULT N'',
         hash_version  INT            NOT NULL,
         key_version   INT            NOT NULL,
         text_id       NVARCHAR(MAX)  NOT NULL,
@@ -31,6 +32,9 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_exact_owner' AND obje
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_exact_text' AND object_id = OBJECT_ID(N'{{SCHEMA}}.exact'))
     CREATE INDEX ix_exact_text ON [{{SCHEMA}}].[exact] (scope, text_key) WHERE text_id <> N'';
+
+IF COL_LENGTH(N'{{SCHEMA}}.exact', N'lease_token') IS NULL
+    ALTER TABLE [{{SCHEMA}}].[exact] ADD lease_token NVARCHAR(64) NOT NULL CONSTRAINT df_exact_lease_token DEFAULT N'';
 
 IF OBJECT_ID(N'{{SCHEMA}}.scope_version', N'U') IS NULL
 BEGIN

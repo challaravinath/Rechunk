@@ -35,6 +35,12 @@ public class BackedFingerprintStore : IFingerprintStore, IMigratableFingerprints
         return _backend.ClaimAsync(request, _time.GetUtcNow(), ct);
     }
 
+    public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _backend.TryRenewLeaseAsync(request, _time.GetUtcNow(), ct);
+    }
+
     public async ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
