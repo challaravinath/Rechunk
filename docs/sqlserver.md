@@ -1,6 +1,6 @@
 # SQL Server and Azure SQL
 
-`Rechunk.Storage.SqlServer` keeps six stores in SQL Server or Azure SQL: fingerprints, document revisions, dead letters, the audit log and its outbox, the subject index, and wrapped scope keys. The package is included in 0.4.0.
+`Rechunk.Storage.SqlServer` keeps fingerprints, document revisions, dead letters, the audit log and its outbox, the subject index, wrapped scope keys, and erasure plans in SQL Server or Azure SQL. The package is included in 0.4.0. Erasure plans were added for 0.5.0. An existing database gains those tables the next time it is opened.
 
 ## Install
 
@@ -10,9 +10,9 @@ dotnet add package Rechunk.Storage.SqlServer
 
 It is published with the other 0.4.0 packages when the v0.4.0 tag is pushed.
 
-## All six stores
+## The stores
 
-`AddRechunkSqlServer` registers all six stores. Where `AddRechunk` already registered an in memory store, this call replaces it. Pass a connection string, or a callback when you need a schema name, `CreateTables`, or a connection factory.
+`AddRechunkSqlServer` registers the stores, including erasure plans. Where `AddRechunk` already registered an in memory store, this call replaces it. Pass a connection string, or a callback when you need a schema name, `CreateTables`, or a connection factory.
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
@@ -43,7 +43,7 @@ services.AddRechunk()
 
 ## One store at a time
 
-These methods each take a `SqlServerStorageOptions` and replace only their own service. Construct the options yourself. `AddRechunkSqlServer` is the method that registers all six.
+These methods each take a `SqlServerStorageOptions` and replace only their own service. Construct the options yourself. `AddRechunkSqlServer` is the method that registers all of them, including erasure plans.
 
 - `AddSqlServerFingerprints` replaces `IFingerprintStore`
 - `AddSqlServerRevisions` replaces `IRevisionStore`
@@ -51,6 +51,7 @@ These methods each take a `SqlServerStorageOptions` and replace only their own s
 - `AddSqlServerAudit` replaces `IAuditLog` and `IAuditOutbox`
 - `AddSqlServerSubjects` replaces `ISubjectIndex`
 - `AddSqlServerWrappedKeys` replaces `IWrappedKeyStore`
+- `AddSqlServerErasurePlans` replaces `IErasurePlanStore`
 
 ```csharp
 var sql = new SqlServerStorageOptions
@@ -114,7 +115,7 @@ If `Schema` is not `rechunk`, that file will not match. The script embedded in t
 
 ## Mixing stores
 
-The six tables do not reference each other. You can mix SQL Server with Redis or SQLite: fingerprints in SQL Server and revisions in Redis, or the audit log in SQL Server and everything else in SQLite. A subject row does not need a fingerprint row in the same database.
+The tables do not reference each other. You can mix SQL Server with Redis or SQLite: fingerprints in SQL Server and revisions in Redis, or the audit log in SQL Server and everything else in SQLite. A subject row does not need a fingerprint row in the same database.
 
 Rows already stored in SQLite, Redis, or memory are not copied over. There is no migration between stores yet. A process pointed at an empty SQL Server database starts empty.
 

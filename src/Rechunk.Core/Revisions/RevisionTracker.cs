@@ -29,6 +29,7 @@ public sealed partial class RevisionTracker : IRevisionTracker
     private readonly IRevisionStore _store;
     private readonly IDeadLetterStore _deadLetters;
     private readonly AuditWriter? _audit;
+    private readonly ErasureRunner _runner;
     private readonly RechunkOptions _options;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
@@ -40,7 +41,8 @@ public sealed partial class RevisionTracker : IRevisionTracker
         IAuditLog? audit = null,
         ILogger? logger = null,
         TimeProvider? time = null,
-        AuditWriter? writer = null)
+        AuditWriter? writer = null,
+        IErasurePlanStore? plans = null)
     {
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -53,6 +55,17 @@ public sealed partial class RevisionTracker : IRevisionTracker
         _logger = logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
         _audit = writer ?? (audit is null ? null : new AuditWriter(audit, new InMemoryAuditOutbox(), _options.Audit, _logger, _time));
+        _runner = new ErasureRunner(
+            plans ?? new InMemoryErasurePlanStore(),
+            _store,
+            _fingerprints,
+            _deadLetters,
+            pipeline.Subjects,
+            pipeline.Keys,
+            _audit,
+            _options,
+            _time,
+            _logger);
     }
 
     /// <summary>
@@ -340,6 +353,15 @@ public sealed partial class RevisionTracker : IRevisionTracker
 
         // A scan that fails stops here: nothing has been stored, and the caller can try again.
         var identified = await IdentifyAsync(scope, inputs, ct).ConfigureAwait(false);
+        if (await _runner.BlocksRevisionAsync(
+            scope,
+            document,
+            identified.Items.Select(item => (item.Id, item.Input.Subjects)).ToList(),
+            ct).ConfigureAwait(false))
+        {
+            return new Done(new RevisionResult(0, 0, 0, 0, RevisionStatus.Blocked), 0);
+        }
+
         var done = await ReviseInnerAsync(
             document, scope, identified.Items, embedder, sink, holder, actor, deleteKind, deleteReason, source ?? string.Empty, ct)
             .ConfigureAwait(false);
@@ -607,29 +629,6 @@ public sealed partial class RevisionTracker : IRevisionTracker
         await _audit.WriteAsync(events, ct).ConfigureAwait(false);
     }
 
-    private async ValueTask<int> RemoveDeadLettersAsync(string scope, DocumentId document, CancellationToken ct)
-    {
-        var removed = 0;
-        while (true)
-        {
-            var batch = await _deadLetters.ListAsync(new DeadLetterQuery(scope, Document: document, Take: 100), ct).ConfigureAwait(false);
-            var progress = 0;
-            foreach (var item in batch)
-            {
-                if (await _deadLetters.RemoveAsync(item.Id, ct).ConfigureAwait(false))
-                {
-                    progress++;
-                }
-            }
-
-            removed += progress;
-            if (batch.Count < 100 || progress == 0)
-            {
-                return removed;
-            }
-        }
-    }
-
     private sealed record Item(ChunkInput Input, ChunkId Id, string? Language);
 
     private sealed record Identified(List<Item> Items, List<ChunkInput> Blocked);
@@ -719,15 +718,5 @@ public sealed partial class RevisionTracker : IRevisionTracker
             Interlocked.Increment(ref Calls);
             return inner.EmbedAsync(texts, ct);
         }
-    }
-
-    private sealed class NoEmbedder : IChunkEmbedder
-    {
-        public static readonly NoEmbedder Instance = new();
-
-        public string ModelId => "none";
-
-        public ValueTask<IReadOnlyList<ReadOnlyMemory<float>>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken ct = default) =>
-            throw new InvalidOperationException("Nothing should be embedded when a document is erased.");
     }
 }

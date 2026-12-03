@@ -218,7 +218,7 @@ A failed audit write is retried, then parked in an outbox, and sent again at the
 
 You can also erase by the exact text (masking is applied the same way as ingest, so the masked form is what gets found), by chunk id, and by a PII type recorded in the audit log. A near text match is optional and can hit more than you expect. Look first.
 
-Erasing does not touch your source documents, the chunker's output, or the embedding provider. It does not delete audit events. The steps and the half finished case are in [erasure.md](erasure.md).
+Erasing does not touch your source documents, the chunker's output, or the embedding provider. It does not delete audit events. The delete is planned first and can be resumed if it stops halfway. The steps are in [erasure.md](erasure.md).
 
 ## Status
 
