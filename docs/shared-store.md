@@ -32,7 +32,8 @@ Things that follow from this:
 - A failed chunk is never marked as seen. A pending claim is invisible to the duplicate checks, and a released claim leaves nothing behind.
 - If a worker dies without releasing, nothing is stuck for good. The lease runs out and another worker takes over.
 - Commit is safe to call twice. A worker that crashed halfway through a commit (the hash is final but the near index entries were not written) repairs it when the same commit is repeated.
-- A worker whose lease ran out and was taken over gets `NotHeld` when it tries to commit, so two workers can not both finish the same chunk. If nobody took the hash over, the original worker can still commit after its lease ended.
+- A worker whose lease ran out and was taken over gets `NotHeld` when it tries to commit, so two workers can not both finish the same chunk. If nobody took the hash over, the original holder can still commit after its lease ended.
+- If the worker dies after the vector upsert and before commit, the pending row and the vector are both still there. `ChunkIngestor.SweepExpiredClaimsAsync` lists claims whose lease has ended, deletes those ids from the vector store, and drops the claim only when that delete succeeds. A failed delete leaves the claim, so the next sweep can try again. A committed row is not deleted, and a claim that is still inside its lease is not listed.
 
 ## Near duplicates
 

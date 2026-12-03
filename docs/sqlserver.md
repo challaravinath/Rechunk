@@ -115,7 +115,7 @@ If `Schema` is not `rechunk`, that file will not match. The script embedded in t
 
 ## Mixing stores
 
-The tables do not reference each other. You can mix SQL Server with Redis or SQLite: fingerprints in SQL Server and revisions in Redis, or the audit log in SQL Server and everything else in SQLite. A subject row does not need a fingerprint row in the same database.
+The tables do not reference each other. You can mix SQL Server with Redis or SQLite: fingerprints in SQL Server and revisions in Redis, or the audit log in SQL Server and everything else in SQLite. A subject row does not need a fingerprint row in the same database. Wrapped keys keep the current row in `wrapped_key`. `RotateAsync` copies the previous row into `wrapped_key_history` before it replaces the current one. An existing database gains that table, and the erasure plan tables, the next time it is opened with `CreateTables` on, or when you run the schema script again.
 
 Rows already stored in SQLite, Redis, or memory are not copied over. There is no migration between stores yet. A process pointed at an empty SQL Server database starts empty.
 

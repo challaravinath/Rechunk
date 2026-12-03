@@ -92,4 +92,11 @@ public interface IFingerprintBackend : IBandStorage
 
     /// <summary>The digest stored for this text id, or null. The text id is the id of that text, even when the row points at another chunk.</summary>
     ValueTask<byte[]?> FindHashByTextIdAsync(string scope, ChunkId textId, CancellationToken ct = default);
+
+    /// <summary>Pending, uncommitted claims whose lease ended at or before <paramref name="now"/>. See <see cref="IFingerprintStore.ListExpiredClaimsAsync"/>.</summary>
+    ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default);
+
+    /// <summary>Drops one expired pending claim when it is still that same row. See <see cref="IFingerprintStore.RemoveExpiredClaimAsync"/>.</summary>
+    ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default);
 }

@@ -122,6 +122,41 @@ public class AzureKeyVaultKeyProviderTests
     }
 
     [Fact]
+    public async Task A_receipt_signed_with_v1_verifies_after_the_scope_key_rotates_to_v2()
+    {
+        var vault = new FakeKeyVault();
+        var store = new InMemoryWrappedKeyStore();
+        using var keys = new AzureKeyVaultKeyProvider(vault, store);
+        var v1 = await keys.CreateAsync("docs");
+        var first = new ErasureReceipt
+        {
+            Available = true,
+            Id = "receipt-v1",
+            Scope = "docs",
+            SubjectId = "s1." + new string('a', 64),
+            Timestamp = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero),
+            ChunksRemoved = 2,
+            ChunkIds = new[] { "k2." + new string('b', 64) },
+            KeyVersion = v1.Version,
+        };
+        first = first with { Signature = ErasureReceipts.Sign(v1, first) };
+
+        vault.AddVersion("v2");
+        var v2 = await keys.RotateAsync("docs");
+        var second = first with { Id = "receipt-v2", ChunksRemoved = 0, KeyVersion = v2.Version, Signature = null };
+        second = second with { Signature = ErasureReceipts.Sign(v2, second) };
+
+        Assert.Equal(2, v2.Version);
+        Assert.False(v1.Material.Span.SequenceEqual(v2.Material.Span));
+        Assert.Equal("v1", (await store.ReadVersionAsync("docs", 1))!.ProtectorVersion);
+        Assert.Equal("v2", (await store.ReadVersionAsync("docs", 2))!.ProtectorVersion);
+        Assert.True(await ErasureReceipts.VerifyAsync(keys, first));
+        Assert.False(await ErasureReceipts.VerifyAsync(keys, first with { ChunksRemoved = 9 }));
+        Assert.True(await ErasureReceipts.VerifyAsync(keys, second));
+        Assert.True(await ErasureReceipts.VerifyAsync(keys, first));
+    }
+
+    [Fact]
     public async Task Concurrent_first_create_stores_one_key()
     {
         var store = new CountingStore(new InMemoryWrappedKeyStore());

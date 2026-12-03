@@ -264,6 +264,71 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         return found as byte[];
     }
 
+    public async ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (take < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(take), "Take has to be at least 1.");
+        }
+
+        if (scope is not null && string.IsNullOrWhiteSpace(scope))
+        {
+            throw new ArgumentException("Scope cannot be empty.", nameof(scope));
+        }
+
+        await using var connection = await _db.OpenAsync(ct).ConfigureAwait(false);
+        var sql = "SELECT TOP (@take) scope, hash, chunk, holder, lease_until, lease_token FROM " + _db.Names.Exact
+            + " WHERE committed = 0 AND lease_until <= @now";
+        if (scope is not null)
+        {
+            sql += " AND scope = @scope";
+        }
+
+        sql += " ORDER BY scope, chunk";
+        await using var command = SqlServerDatabase.Command(connection, null, sql);
+        command.Parameters.AddWithValue("@take", take);
+        command.Parameters.AddWithValue("@now", now.UtcTicks);
+        if (scope is not null)
+        {
+            command.Parameters.AddWithValue("@scope", scope);
+        }
+
+        var found = new List<ExpiredClaim>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var ticks = reader.GetInt64(4);
+            found.Add(new ExpiredClaim(
+                reader.GetString(0),
+                new ChunkId(reader.GetString(2)),
+                (byte[])reader.GetValue(1),
+                reader.GetString(3),
+                reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
+                ticks == 0 ? default : new DateTimeOffset(ticks, TimeSpan.Zero)));
+        }
+
+        return found;
+    }
+
+    public async ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ct.ThrowIfCancellationRequested();
+        await using var connection = await _db.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = SqlServerDatabase.Command(connection, null,
+            "DELETE FROM " + _db.Names.Exact +
+            " WHERE scope = @scope AND hash = @hash AND committed = 0 AND holder = @holder AND chunk = @chunk AND lease_token = @token AND lease_until <= @now");
+        command.Parameters.AddWithValue("@scope", claim.Scope);
+        command.Parameters.AddWithValue("@hash", claim.ExactHash);
+        command.Parameters.AddWithValue("@holder", claim.Holder);
+        command.Parameters.AddWithValue("@chunk", claim.Id.Value);
+        command.Parameters.AddWithValue("@token", claim.LeaseToken ?? string.Empty);
+        command.Parameters.AddWithValue("@now", now.UtcTicks);
+        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
+    }
+
     public ValueTask PutAsync(string scope, BandKind kind, string id, byte[] payload, IReadOnlyList<BandKey> keys, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();

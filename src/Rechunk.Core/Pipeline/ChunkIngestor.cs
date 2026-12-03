@@ -79,6 +79,12 @@ public sealed record IngestResult(
 public sealed record ReplayResult(int Attempted, int Succeeded, int Failed, int Deferred, int SkippedNoText);
 
 /// <summary>
+/// What an expired-claim sweep did. ClaimsRemoved is how many pending rows were dropped.
+/// VectorsDeleted is how many chunk ids were handed to the sink. Failed is how many claims were left because the sink or the store call failed.
+/// </summary>
+public sealed record ExpiredClaimSweepResult(int ClaimsRemoved, int VectorsDeleted, int Failed);
+
+/// <summary>
 /// Runs the whole ingest for a batch of chunks: dedup and claim, embed, write the vectors, commit the claims.
 /// A chunk that fails is tried again up to Failures.MaxAttempts times. If it still fails it is written to the dead
 /// letter store and its claim is released, so it is never left marked as seen without a vector.
@@ -114,6 +120,87 @@ public sealed class ChunkIngestor
         _options = pipeline.Options;
         _logger = logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// Deletes vectors left by a worker that died after the vector write and before commit, then drops those pending claims.
+    /// The vector delete runs first. The claim stays until that delete succeeds, so a failed delete can be tried again
+    /// and the orphan vector is not forgotten. A committed chunk is left alone, and so is a claim that is still inside its lease.
+    /// Pass a null scope to sweep every scope.
+    /// </summary>
+    public async ValueTask<ExpiredClaimSweepResult> SweepExpiredClaimsAsync(string? scope = null, CancellationToken ct = default)
+    {
+        if (scope is not null && string.IsNullOrWhiteSpace(scope))
+        {
+            throw new ArgumentException("Scope cannot be empty.", nameof(scope));
+        }
+
+        var store = _pipeline.Store;
+        if (store is null)
+        {
+            return new ExpiredClaimSweepResult(0, 0, 0);
+        }
+
+        const int batch = 128;
+        var removed = 0;
+        var deleted = 0;
+        var failed = 0;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var now = _time.GetUtcNow();
+            var page = await store.ListExpiredClaimsAsync(scope, now, batch, ct).ConfigureAwait(false);
+            if (page.Count == 0)
+            {
+                break;
+            }
+
+            var progress = 0;
+            foreach (var group in page.GroupBy(c => c.Scope, StringComparer.Ordinal))
+            {
+                var claims = group.ToList();
+                var ids = claims.Select(c => c.Id).Distinct().ToList();
+                try
+                {
+                    await _sink.DeleteAsync(group.Key, ids, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+                {
+                    failed += claims.Count;
+                    _logger.LogWarning(
+                        "Deleting {Count} vectors for expired claims failed, the claims stay until the next sweep: {Error}",
+                        claims.Count, ex.GetType().Name);
+                    continue;
+                }
+
+                deleted += ids.Count;
+                foreach (var claim in claims)
+                {
+                    try
+                    {
+                        if (await store.RemoveExpiredClaimAsync(claim, now, ct).ConfigureAwait(false))
+                        {
+                            removed++;
+                            progress++;
+                        }
+                    }
+                    catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+                    {
+                        failed++;
+                        _logger.LogWarning(
+                            "Could not drop the expired claim for chunk {Chunk}, the next sweep tries again: {Error}",
+                            Short(claim.Id.Value), ex.GetType().Name);
+                    }
+                }
+            }
+
+            if (progress == 0)
+            {
+                break;
+            }
+        }
+
+        return new ExpiredClaimSweepResult(removed, deleted, failed);
     }
 
     public async ValueTask<IngestResult> IngestAsync(IngestRequest request, CancellationToken ct = default)

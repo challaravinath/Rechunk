@@ -37,6 +37,12 @@ An RSA key uses RSA-OAEP-256. Pass `VaultWrapAlgorithm.Aes256KeyWrap` only when 
 
 Fingerprint rows record the hash version and the key version. Version 1 is the unkeyed digest id. Version 2 is the HMAC id. The exact lookup is still the SHA-256 of the cleaned text, so a reader of the table can still match a guessed text against that column. With a key provider, the SimHash and MinHash payloads stored in SQLite or Redis are encrypted. The in memory indexes are not. See docs/threat-model.md.
 
+## Rotating a scope key
+
+`RotateAsync` saves a new random key at the next version and keeps the previous wrapped record. `GetRequiredAsync` returns the new key. `GetVersionAsync(scope, version)` returns an older one, including after a new process opens the same store. Receipts are checked with `ErasureReceipts.VerifyAsync`, which uses the version on the receipt.
+
+Rotation does not rewrite chunk ids, fingerprint rows, or encrypted payloads. A scope that already has fingerprint rows stays on the key version of those rows. A later write that carries the new version is refused with `MixedHashVersionException` until you migrate that scope. The old version is kept so receipts signed before the rotation still verify.
+
 ## Band lookup keys
 
 SimHash and MinHash are unchanged. What changes is the bucket key written for each band.

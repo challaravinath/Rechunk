@@ -135,6 +135,28 @@ public class BackedFingerprintStore : IFingerprintStore, IMigratableFingerprints
     public ValueTask<byte[]?> FindHashByTextIdAsync(string scope, ChunkId textId, CancellationToken ct = default) =>
         _backend.FindHashByTextIdAsync(scope, textId, ct);
 
+    public ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default)
+    {
+        if (take < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(take), "Take has to be at least 1.");
+        }
+
+        if (scope is not null && string.IsNullOrWhiteSpace(scope))
+        {
+            throw new ArgumentException("Scope cannot be empty.", nameof(scope));
+        }
+
+        return _backend.ListExpiredClaimsAsync(scope, now, take, ct);
+    }
+
+    public ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        return _backend.RemoveExpiredClaimAsync(claim, now, ct);
+    }
+
     private IMigratableFingerprints Migration =>
         _backend as IMigratableFingerprints
         ?? throw new NotSupportedException("This fingerprint backend cannot migrate keyed ids.");
