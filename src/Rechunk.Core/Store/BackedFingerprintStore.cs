@@ -8,18 +8,19 @@ public class BackedFingerprintStore : IFingerprintStore, IMigratableFingerprints
 {
     private readonly IFingerprintBackend _backend;
     private readonly TimeProvider _time;
+    private readonly RechunkOptions _options;
     private readonly BandedSimHashIndex _simHash;
     private readonly BandedMinHashIndex _minHash;
 
     public BackedFingerprintStore(IFingerprintBackend backend, RechunkOptions? options = null, TimeProvider? time = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
-        options ??= new RechunkOptions();
+        _options = options ?? new RechunkOptions();
         _time = time ?? TimeProvider.System;
-        var bands = options.KeyProvider is null ? null : BandKeys.For(options.KeyProvider);
+        var bands = _options.KeyProvider is null ? null : BandKeys.For(_options.KeyProvider);
 
-        _simHash = new BandedSimHashIndex(backend, options.SimHash.MaxHammingDistance, bands);
-        _minHash = new BandedMinHashIndex(backend, options.MinHash, bands);
+        _simHash = new BandedSimHashIndex(backend, _options.SimHash.MaxHammingDistance, bands);
+        _minHash = new BandedMinHashIndex(backend, _options.MinHash, bands);
         Exact = new StoreExactIndex(this, backend.FindCommittedAsync, backend.RemoveAsync);
     }
 
@@ -41,27 +42,47 @@ public class BackedFingerprintStore : IFingerprintStore, IMigratableFingerprints
         return _backend.TryRenewLeaseAsync(request, _time.GetUtcNow(), ct);
     }
 
-    public async ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default)
+    public async ValueTask<CommitResult> CommitAsync(CommitRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (WantsNearCheck(request))
+        {
+            var fingerprint = request.Fingerprint!.Value;
+            var sim = fingerprint.HasSimHash ? _simHash.Describe(request.Scope, request.Id, fingerprint) : (BandWrite?)null;
+            var min = fingerprint.HasMinHash ? _minHash.Describe(request.Scope, request.Id, fingerprint) : (BandWrite?)null;
+            return await _backend.CommitExclusiveAsync(
+                request,
+                token => NearDuplicateSelector.SelectAsync(
+                    _options, _simHash, _minHash, request.Scope, fingerprint, request.NearExclude, request.Id, token),
+                sim,
+                min,
+                ct).ConfigureAwait(false);
+        }
+
         var status = await _backend.CommitAsync(request, ct).ConfigureAwait(false);
 
         // The hash is final first, the near indexes follow. Running this again repairs a half finished commit.
-        if (status != CommitStatus.NotHeld && request.AliasOf is null && request.Fingerprint is { } fingerprint)
+        if (status != CommitStatus.NotHeld && request.AliasOf is null && request.Fingerprint is { } plain)
         {
-            if (fingerprint.HasSimHash)
+            if (plain.HasSimHash)
             {
-                await _simHash.AddAsync(request.Id, request.Scope, fingerprint, ct).ConfigureAwait(false);
+                await _simHash.AddAsync(request.Id, request.Scope, plain, ct).ConfigureAwait(false);
             }
 
-            if (fingerprint.HasMinHash)
+            if (plain.HasMinHash)
             {
-                await _minHash.AddAsync(request.Id, request.Scope, fingerprint, ct).ConfigureAwait(false);
+                await _minHash.AddAsync(request.Id, request.Scope, plain, ct).ConfigureAwait(false);
             }
         }
 
-        return status;
+        return new CommitResult(status);
     }
+
+    private static bool WantsNearCheck(CommitRequest request) =>
+        request.CheckNearDuplicates
+        && request.AliasOf is null
+        && request.Fingerprint is { } fingerprint
+        && (fingerprint.HasSimHash || fingerprint.HasMinHash);
 
     public ValueTask<bool> ReleaseAsync(ReleaseRequest request, CancellationToken ct = default)
     {

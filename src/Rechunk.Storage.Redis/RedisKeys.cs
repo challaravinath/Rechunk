@@ -13,6 +13,9 @@ internal sealed class RedisKeys(string prefix)
 
     public RedisKey ScopeVersion(string scope) => $"{prefix}:{{{Tag(scope)}}}:hv";
 
+    // Moves each time a near index row in the scope is written or removed, so a commit can tell its read is still current.
+    public RedisKey NearGeneration(string scope) => $"{prefix}:{{{Tag(scope)}}}:ngen";
+
     public RedisKey TextIds(string scope) => $"{prefix}:{{{Tag(scope)}}}:tid";
 
     public RedisKey Owned(string scope, string chunk) => $"{prefix}:{{{Tag(scope)}}}:own:{chunk}";

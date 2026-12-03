@@ -233,6 +233,7 @@ public sealed class ChunkIngestor
             .Where(d => d.Outcome is DedupOutcome.Unique or DedupOutcome.Flagged)
             .ToList();
         var committedIds = new HashSet<string>(StringComparer.Ordinal);
+        var nearLosses = new Dictionary<string, CommitResult>(StringComparer.Ordinal);
         var done = 0;
         var lost = 0;
 
@@ -245,14 +246,29 @@ public sealed class ChunkIngestor
                 foreach (var decision in written)
                 {
                     var status = await CommitAsync(request, scope, decision, deadLetters, ct).ConfigureAwait(false);
-                    if (status is not null)
+                    if (status is null)
                     {
-                        committedIds.Add(decision.Id.Value);
-                        done++;
-                        if (status == CommitStatus.NotHeld)
+                        continue;
+                    }
+
+                    if (status.Value.Status == CommitStatus.NearDuplicate)
+                    {
+                        if (await DropLoserVectorAsync(request, scope, decision, deadLetters, ct).ConfigureAwait(false))
                         {
-                            lost++;
+                            nearLosses[decision.Id.Value] = status.Value;
+                            _logger.LogDebug(
+                                "Chunk {Chunk} in {Scope} lost at commit to near duplicate {Winner}",
+                                Short(decision.Id.Value), scope, Short(status.Value.NearDuplicateOf?.Value ?? string.Empty));
                         }
+
+                        continue;
+                    }
+
+                    committedIds.Add(decision.Id.Value);
+                    done++;
+                    if (status.Value.Status == CommitStatus.NotHeld)
+                    {
+                        lost++;
                     }
                 }
             }
@@ -264,10 +280,10 @@ public sealed class ChunkIngestor
         }
 
         var settled = await SettleAliasesAsync(report, committedIds).ConfigureAwait(false);
-        var outcomes = await FinishSubjectsAsync(scope, report, committedIds, settled, ct).ConfigureAwait(false);
+        var outcomes = await FinishSubjectsAsync(scope, report, committedIds, settled, nearLosses, ct).ConfigureAwait(false);
 
         var finished = new IngestResult(
-            scope, holder, done, report.DuplicateCount, report.InFlightCount, deadLetters, lost,
+            scope, holder, done, report.DuplicateCount + nearLosses.Count, report.InFlightCount, deadLetters, lost,
             outcomes, report.BlockedCount);
         await WriteAuditAsync(request, scope, holder, finished, ct).ConfigureAwait(false);
         return finished;
@@ -380,9 +396,10 @@ public sealed class ChunkIngestor
 
     // The pipeline already linked chunks it stored itself. Claims are linked here, after the commit.
     private async ValueTask<List<ChunkOutcome>> FinishSubjectsAsync(
-        string scope, DedupReport report, HashSet<string> committedIds, HashSet<string> settled, CancellationToken ct)
+        string scope, DedupReport report, HashSet<string> committedIds, HashSet<string> settled,
+        Dictionary<string, CommitResult> nearLosses, CancellationToken ct)
     {
-        var outcomes = Outcomes(report, committedIds, settled);
+        var outcomes = Outcomes(report, committedIds, settled, nearLosses);
         if (report.DryRun || _pipeline.Subjects is null)
         {
             return outcomes;
@@ -442,7 +459,8 @@ public sealed class ChunkIngestor
         return true;
     }
 
-    private static List<ChunkOutcome> Outcomes(DedupReport report, HashSet<string> committedIds, HashSet<string> settled)
+    private static List<ChunkOutcome> Outcomes(
+        DedupReport report, HashSet<string> committedIds, HashSet<string> settled, Dictionary<string, CommitResult> nearLosses)
     {
         var embeddedInBatch = report.Decisions
             .Where(d => d.Outcome is DedupOutcome.Unique or DedupOutcome.Flagged)
@@ -462,6 +480,14 @@ public sealed class ChunkIngestor
                     outcome = new ChunkOutcome(d.Input.Ordinal, d.Id, d.Id, d.Language, ChunkStatus.Blocked, Findings: d.Findings);
                     break;
                 case DedupOutcome.Unique or DedupOutcome.Flagged:
+                    if (nearLosses.TryGetValue(d.Id.Value, out var lost))
+                    {
+                        var winner = lost.NearDuplicateOf ?? d.Id;
+                        outcome = new ChunkOutcome(
+                            d.Input.Ordinal, d.Id, winner, d.Language, ChunkStatus.Duplicate, winner, lost.Stage, d.Findings);
+                        break;
+                    }
+
                     outcome = new ChunkOutcome(
                         d.Input.Ordinal, d.Id, d.Id, d.Language,
                         committedIds.Contains(d.Id.Value) ? ChunkStatus.Stored : ChunkStatus.Failed,
@@ -585,13 +611,19 @@ public sealed class ChunkIngestor
     }
 
     // Commits one claim. Null means it gave up (a dead letter was written), otherwise the status of the commit.
-    private async ValueTask<CommitStatus?> CommitAsync(
+    private async ValueTask<CommitResult?> CommitAsync(
         IngestRequest request, string scope, DedupDecision decision, List<DeadLetter> deadLetters, CancellationToken ct)
     {
         var store = _pipeline.Store;
         if (store is null || decision.Claim is null)
         {
-            return CommitStatus.Committed;
+            return new CommitResult(CommitStatus.Committed);
+        }
+
+        var commit = decision.Claim.ToCommit();
+        if (request.NearExclude is { Count: > 0 })
+        {
+            commit = commit with { NearExclude = request.NearExclude };
         }
 
         var max = _options.Failures.MaxAttempts;
@@ -601,7 +633,7 @@ public sealed class ChunkIngestor
             try
             {
                 await Pause(attempt, ct).ConfigureAwait(false);
-                return await store.CommitAsync(decision.Claim.ToCommit(), ct).ConfigureAwait(false);
+                return await store.CommitAsync(commit, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (!IsCancelled(ex, ct))
             {
@@ -612,6 +644,30 @@ public sealed class ChunkIngestor
         // The vector is written already. Writing it again later is harmless because the id comes from the text.
         await GiveUpAsync(request, scope, decision, DeadLetterStage.Commit, last!, max, deadLetters).ConfigureAwait(false);
         return null;
+    }
+
+    // The vector was written before the commit. A loser must not leave that vector behind, because the chunk is not stored.
+    private async ValueTask<bool> DropLoserVectorAsync(
+        IngestRequest request, string scope, DedupDecision decision, List<DeadLetter> deadLetters, CancellationToken ct)
+    {
+        var max = _options.Failures.MaxAttempts;
+        Exception? last = null;
+        for (var attempt = 1; attempt <= max; attempt++)
+        {
+            try
+            {
+                await Pause(attempt, ct).ConfigureAwait(false);
+                await _sink.DeleteAsync(scope, new[] { decision.Id }, ct).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex) when (!IsCancelled(ex, ct))
+            {
+                last = ex;
+            }
+        }
+
+        await GiveUpAsync(request, scope, decision, DeadLetterStage.VectorWrite, last!, max, deadLetters).ConfigureAwait(false);
+        return false;
     }
 
     private async ValueTask GiveUpAsync(
