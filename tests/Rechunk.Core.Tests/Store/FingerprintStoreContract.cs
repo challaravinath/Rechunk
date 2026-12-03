@@ -76,7 +76,7 @@ public abstract class FingerprintStoreContract : IDisposable
         var claim = Claim("a", "w1");
         await store.ClaimAsync(claim);
 
-        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(Commit(claim)));
+        Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(Commit(claim))).Status);
         Assert.Equal(claim.Id, await store.Exact.FindAsync(Scope, claim.ExactHash));
     }
 
@@ -120,8 +120,8 @@ public abstract class FingerprintStoreContract : IDisposable
         Assert.Equal(ClaimStatus.TakenOver, taken.Status);
         Assert.True(taken.Won);
 
-        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(Commit(Claim("a", "w1"))));
-        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(Commit(Claim("a", "w2"))));
+        Assert.Equal(CommitStatus.NotHeld, (await store.CommitAsync(Commit(Claim("a", "w1")))).Status);
+        Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(Commit(Claim("a", "w2")))).Status);
     }
 
     [SkippableFact]
@@ -131,7 +131,7 @@ public abstract class FingerprintStoreContract : IDisposable
         await store.ClaimAsync(Claim("a", "w1", lease: 60));
         Clock.Advance(TimeSpan.FromMinutes(10));
 
-        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(Commit(Claim("a", "w1"))));
+        Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(Commit(Claim("a", "w1")))).Status);
     }
 
     [SkippableFact]
@@ -157,17 +157,17 @@ public abstract class FingerprintStoreContract : IDisposable
         await store.ClaimAsync(claim);
         await store.CommitAsync(Commit(claim));
 
-        Assert.Equal(CommitStatus.AlreadyCommitted, await store.CommitAsync(Commit(claim)));
+        Assert.Equal(CommitStatus.AlreadyCommitted, (await store.CommitAsync(Commit(claim))).Status);
     }
 
     [SkippableFact]
     public async Task Committing_without_a_claim_or_with_the_wrong_holder_does_nothing()
     {
         var store = Store();
-        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(Commit(Claim("a", "w1"))));
+        Assert.Equal(CommitStatus.NotHeld, (await store.CommitAsync(Commit(Claim("a", "w1")))).Status);
 
         await store.ClaimAsync(Claim("a", "w1"));
-        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(Commit(Claim("a", "w2"))));
+        Assert.Equal(CommitStatus.NotHeld, (await store.CommitAsync(Commit(Claim("a", "w2")))).Status);
         Assert.Null(await store.Exact.FindAsync(Scope, Hash("a")));
     }
 
@@ -248,16 +248,16 @@ public abstract class FingerprintStoreContract : IDisposable
         Assert.Equal(ClaimStatus.TakenOver, taken.Status);
 
         Assert.False(await store.TryRenewLeaseAsync(Renew(a, first.LeaseToken!)));
-        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(CommitToken(a, first.LeaseToken)));
+        Assert.Equal(CommitStatus.NotHeld, (await store.CommitAsync(CommitToken(a, first.LeaseToken))).Status);
         Assert.False(await store.ReleaseAsync(Release(a, first.LeaseToken)));
-        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(CommitToken(b, first.LeaseToken)));
+        Assert.Equal(CommitStatus.NotHeld, (await store.CommitAsync(CommitToken(b, first.LeaseToken))).Status);
         Assert.False(await store.ReleaseAsync(Release(b, first.LeaseToken)));
 
         var still = await store.ClaimAsync(Claim("a", "w3"));
         Assert.Equal(ClaimStatus.InFlight, still.Status);
         Assert.Equal(taken.LeaseUntil, still.LeaseUntil);
 
-        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(CommitToken(b, taken.LeaseToken)));
+        Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(CommitToken(b, taken.LeaseToken))).Status);
         Assert.Equal(b.Id, await store.Exact.FindAsync(Scope, b.ExactHash));
         Assert.False(await store.ReleaseAsync(Release(a, first.LeaseToken)));
         Assert.Equal(b.Id, await store.Exact.FindAsync(Scope, b.ExactHash));
@@ -271,11 +271,11 @@ public abstract class FingerprintStoreContract : IDisposable
         var first = await store.ClaimAsync(claim);
 
         Assert.False(await store.TryRenewLeaseAsync(Renew(claim, "not-the-token")));
-        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(CommitToken(claim, "not-the-token")));
+        Assert.Equal(CommitStatus.NotHeld, (await store.CommitAsync(CommitToken(claim, "not-the-token"))).Status);
         Assert.False(await store.ReleaseAsync(Release(claim, "not-the-token")));
         Assert.Equal(ClaimStatus.InFlight, (await store.ClaimAsync(Claim("a", "w2"))).Status);
 
-        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(CommitToken(claim, first.LeaseToken)));
+        Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(CommitToken(claim, first.LeaseToken))).Status);
         Assert.False(await store.TryRenewLeaseAsync(Renew(claim, first.LeaseToken!)));
     }
 
@@ -377,12 +377,29 @@ public abstract class FingerprintStoreContract : IDisposable
 
     private static readonly string[] Long = TestText.Words(33, 300);
 
+    private static readonly string[] Medium = TestText.Words(34, 150);
+
+    private static readonly int[] ThreeEdits = { 20, 70, 120 };
+
     private static string Text(string[] words) => string.Join(' ', words);
 
-    private static string Edited(string[] words, int position)
+    private static string Edited(string[] words, int position) => EditedMany(words, position);
+
+    private static string Swap(string[] words, int position, string replacement)
     {
         var copy = (string[])words.Clone();
-        copy[position] = "zq" + new string(position.ToString().Select(c => (char)('a' + c - '0')).ToArray());
+        copy[position] = replacement;
+        return string.Join(' ', copy);
+    }
+
+    private static string EditedMany(string[] words, params int[] positions)
+    {
+        var copy = (string[])words.Clone();
+        foreach (var position in positions)
+        {
+            copy[position] = "zq" + new string(position.ToString().Select(c => (char)('a' + c - '0')).ToArray());
+        }
+
         return string.Join(' ', copy);
     }
 
@@ -496,7 +513,7 @@ public abstract class FingerprintStoreContract : IDisposable
         Assert.Equal(DedupOutcome.Unique, before.Decisions[0].Outcome);
         await two.ReleaseAsync(before.Claims.Single().ToRelease());
 
-        Assert.Equal(CommitStatus.AlreadyCommitted, await one.CommitAsync(claim.ToCommit()));
+        Assert.Equal(CommitStatus.AlreadyCommitted, (await one.CommitAsync(claim.ToCommit())).Status);
 
         var after = await Worker(two).DeduplicateAsync(Scope, Chunks(Edited(Long, 100)), new DedupClaimOptions("m3"));
         Assert.Equal(DedupOutcome.Duplicate, after.Decisions[0].Outcome);
@@ -743,7 +760,7 @@ public abstract class FingerprintStoreContract : IDisposable
         var removed = await store.ForgetAsync(Scope, claim.Id, Hashes(claim.ExactHash.ToArray()));
 
         Assert.Equal(0, removed);
-        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(Commit(claim)));
+        Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(Commit(claim))).Status);
     }
 
     [SkippableFact]
@@ -825,6 +842,353 @@ public abstract class FingerprintStoreContract : IDisposable
         Assert.Equal(DedupOutcome.Unique, near.Decisions[0].Outcome);
     }
 
+    // ---- commit time near duplicates ----
+
+    [SkippableFact]
+    public async Task Concurrent_SimHash_near_duplicates_leave_one_committed_chunk()
+    {
+        var texts = new[]
+        {
+            Text(Long),
+            Swap(Long, 100, "zqaaa"),
+            Swap(Long, 100, "zqbbb"),
+            Swap(Long, 100, "zqccc"),
+        };
+        await AssertOneWinnerAsync(texts, null);
+    }
+
+    [SkippableFact]
+    public async Task Two_concurrent_SimHash_near_duplicates_name_the_winner_stage()
+    {
+        await AssertOneWinnerAsync(new[] { Text(Long), Edited(Long, 100) }, MatchStage.SimHash);
+    }
+
+    [SkippableFact]
+    public async Task Concurrent_MinHash_near_duplicates_leave_one_committed_chunk()
+    {
+        var texts = new[]
+        {
+            Text(Medium),
+            EditedMany(Medium, ThreeEdits),
+        };
+        await AssertOneWinnerAsync(texts, MatchStage.MinHash);
+    }
+
+    [SkippableFact]
+    public async Task Near_duplicates_in_different_scopes_both_commit()
+    {
+        var store = Store();
+        var leftScope = FreshScope();
+        var rightScope = FreshScope();
+        var left = await Worker(store).DeduplicateAsync(leftScope, Chunks(Text(Long)), new DedupClaimOptions("w1"));
+        var right = await Worker(store).DeduplicateAsync(rightScope, Chunks(Edited(Long, 100)), new DedupClaimOptions("w2"));
+        var barrier = new AsyncGate(2);
+        var results = await Task.WhenAll(
+            CommitPast(store, left, barrier),
+            CommitPast(store, right, barrier));
+
+        Assert.All(results, result => Assert.Equal(CommitStatus.Committed, result.Status));
+        Assert.NotNull(await store.Exact.FindAsync(leftScope, left.Claims.Single().ExactHash));
+        Assert.NotNull(await store.Exact.FindAsync(rightScope, right.Claims.Single().ExactHash));
+    }
+
+    [SkippableFact]
+    public async Task Concurrent_chunks_that_are_not_near_duplicates_all_commit()
+    {
+        var store = Store();
+        var scope = FreshScope();
+        var texts = new[] { TestText.Paragraph(1, 80), TestText.Paragraph(99, 80) };
+        var reports = new DedupReport[texts.Length];
+        for (var i = 0; i < texts.Length; i++)
+        {
+            reports[i] = await Worker(store).DeduplicateAsync(scope, Chunks(texts[i]), new DedupClaimOptions("w" + i));
+            Assert.Equal(DedupOutcome.Unique, reports[i].Decisions[0].Outcome);
+        }
+
+        var barrier = new AsyncGate(texts.Length);
+        var results = await Task.WhenAll(reports.Select(report => CommitPast(store, report, barrier)));
+
+        Assert.All(results, result => Assert.Equal(CommitStatus.Committed, result.Status));
+        foreach (var report in reports)
+        {
+            var claim = report.Claims.Single();
+            Assert.Equal(claim.Id, await store.Exact.FindAsync(claim.Scope, claim.ExactHash));
+        }
+
+        var neighbours = await store.SimHash.FindAsync(reports[0].Claims.Single().Fingerprint, reports[0].Claims.Single().Scope);
+        Assert.DoesNotContain(neighbours, match => match.Existing == reports[1].Claims.Single().Id);
+    }
+
+    [SkippableFact]
+    public async Task A_stale_lease_token_is_rejected_even_when_a_near_duplicate_is_committed()
+    {
+        var store = Store();
+        var scope = FreshScope();
+        var first = await Worker(store).DeduplicateAsync(scope, Chunks(Text(Long)), new DedupClaimOptions("w1"));
+        var second = await Worker(store).DeduplicateAsync(scope, Chunks(Edited(Long, 100)), new DedupClaimOptions("w2"));
+        var claim = second.Claims.Single();
+        await CommitAll(store, first);
+        Assert.True(claim.CheckNearDuplicates);
+        var bad = claim.ToCommit() with { LeaseToken = "not-the-token" };
+
+        var rejected = await store.CommitAsync(bad);
+
+        Assert.Equal(CommitStatus.NotHeld, rejected.Status);
+        Assert.Null(rejected.NearDuplicateOf);
+        Assert.Null(await store.Exact.FindAsync(claim.Scope, claim.ExactHash));
+        Assert.True(await store.TryRenewLeaseAsync(claim.ToRenew(TimeSpan.FromSeconds(60))));
+
+        var lost = await store.CommitAsync(claim.ToCommit());
+        Assert.Equal(CommitStatus.NearDuplicate, lost.Status);
+        Assert.Equal(first.Decisions[0].Id, lost.NearDuplicateOf);
+        Assert.Equal(MatchStage.SimHash, lost.Stage);
+        Assert.Null(await store.Exact.FindAsync(claim.Scope, claim.ExactHash));
+        var again = await store.ClaimAsync(new ClaimRequest(claim.Scope, claim.Id, claim.ExactHash, "w3", TimeSpan.FromSeconds(60)));
+        Assert.Equal(ClaimStatus.Claimed, again.Status);
+    }
+
+    [SkippableFact]
+    public async Task An_exact_duplicate_racing_a_near_duplicate_leaves_one_chunk()
+    {
+        var store = Store();
+        var scope = FreshScope();
+        var original = await Worker(store).DeduplicateAsync(scope, Chunks(Text(Long)), new DedupClaimOptions("exact"));
+        var busy = await Worker(store).DeduplicateAsync(scope, Chunks(Text(Long)), new DedupClaimOptions("other-exact"));
+        var near = await Worker(store).DeduplicateAsync(scope, Chunks(Edited(Long, 100)), new DedupClaimOptions("near"));
+
+        Assert.Equal(DedupOutcome.Unique, original.Decisions[0].Outcome);
+        Assert.Equal(DedupOutcome.InFlight, busy.Decisions[0].Outcome);
+        Assert.Equal(DedupOutcome.Unique, near.Decisions[0].Outcome);
+
+        var barrier = new AsyncGate(2);
+        var results = await Task.WhenAll(CommitPast(store, original, barrier), CommitPast(store, near, barrier));
+        var winner = Assert.Single(results, result => result.Status == CommitStatus.Committed);
+        var loser = Assert.Single(results, result => result.Status == CommitStatus.NearDuplicate);
+        Assert.Equal(winner == results[0] ? original.Decisions[0].Id : near.Decisions[0].Id, loser.NearDuplicateOf);
+
+        var originalId = await store.Exact.FindAsync(original.Claims.Single().Scope, original.Claims.Single().ExactHash);
+        var nearId = await store.Exact.FindAsync(near.Claims.Single().Scope, near.Claims.Single().ExactHash);
+        Assert.Equal(1, (originalId is null ? 0 : 1) + (nearId is null ? 0 : 1));
+        var notHeld = await store.CommitAsync(new CommitRequest(
+            original.Claims.Single().Scope, original.Decisions[0].Id, original.Claims.Single().ExactHash, "other-exact"));
+        Assert.Equal(CommitStatus.NotHeld, notHeld.Status);
+    }
+
+    [SkippableFact]
+    public async Task A_changed_number_is_not_dropped_at_commit()
+    {
+        var store = Store();
+        var scope = FreshScope();
+        var before = Text(Long) + " the notice period is 30 days";
+        var after = Text(Long) + " the notice period is 60 days";
+        var first = await Worker(store).DeduplicateAsync(scope, Chunks(before), new DedupClaimOptions("w1"));
+        await CommitAll(store, first);
+        var second = await Worker(store).DeduplicateAsync(scope, Chunks(after), new DedupClaimOptions("w2"));
+
+        Assert.Equal(DedupOutcome.Unique, second.Decisions[0].Outcome);
+        var committed = await store.CommitAsync(second.Claims.Single().ToCommit());
+
+        Assert.Equal(CommitStatus.Committed, committed.Status);
+        Assert.Equal(first.Decisions[0].Id, await store.Exact.FindAsync(first.Claims.Single().Scope, first.Claims.Single().ExactHash));
+        Assert.Equal(second.Decisions[0].Id, await store.Exact.FindAsync(second.Claims.Single().Scope, second.Claims.Single().ExactHash));
+    }
+
+    [SkippableFact]
+    public async Task The_flag_policy_keeps_concurrent_near_duplicates()
+    {
+        var store = Store();
+        var scope = FreshScope();
+        var texts = new[] { Text(Long), Edited(Long, 100) };
+        var reports = new DedupReport[texts.Length];
+        for (var i = 0; i < texts.Length; i++)
+        {
+            reports[i] = await Worker(store, DuplicatePolicy.Flag).DeduplicateAsync(scope, Chunks(texts[i]), new DedupClaimOptions("w" + i));
+            Assert.Equal(DedupOutcome.Unique, reports[i].Decisions[0].Outcome);
+            Assert.False(reports[i].Claims.Single().CheckNearDuplicates);
+        }
+
+        var barrier = new AsyncGate(texts.Length);
+        var results = await Task.WhenAll(reports.Select(report => CommitPast(store, report, barrier)));
+
+        Assert.All(results, result => Assert.Equal(CommitStatus.Committed, result.Status));
+        foreach (var report in reports)
+        {
+            var claim = report.Claims.Single();
+            Assert.Equal(claim.Id, await store.Exact.FindAsync(claim.Scope, claim.ExactHash));
+        }
+    }
+
+    [SkippableFact]
+    public async Task Workers_that_pass_the_pre_embed_check_together_store_one_chunk()
+    {
+        const int workers = 4;
+        var texts = new[]
+        {
+            Text(Long),
+            Swap(Long, 100, "zqaaa"),
+            Swap(Long, 100, "zqbbb"),
+            Swap(Long, 100, "zqccc"),
+        };
+        var store = Store();
+        var scope = FreshScope();
+        var embedder = new GatedEmbedder(workers);
+        var sink = new RecordingSink();
+        var letters = new InMemoryDeadLetterStore();
+        var audit = new InMemoryAuditLog();
+        var ingestor = CheckedIngestor(store, embedder, sink, letters, audit);
+
+        var results = await Task.WhenAll(Enumerable.Range(0, workers).Select(i =>
+            ingestor.IngestAsync(RequestIn(scope, "worker-" + i, texts[i])).AsTask()));
+
+        Assert.Equal(1, results.Sum(result => result.Embedded));
+        Assert.Equal(workers - 1, results.Sum(result => result.Duplicates));
+        Assert.All(results, result => Assert.True(result.IsComplete));
+        Assert.Equal(0, results.Sum(result => result.LostClaims));
+        Assert.Equal(0, results.Sum(result => result.DeadLetterCount));
+        var stored = Assert.Single(results.SelectMany(result => result.Outcomes), outcome => outcome.Status == ChunkStatus.Stored);
+        var copies = results.SelectMany(result => result.Outcomes).Where(outcome => outcome.Status == ChunkStatus.Duplicate).ToList();
+        Assert.Equal(workers - 1, copies.Count);
+        Assert.All(copies, copy =>
+        {
+            Assert.Equal(stored.Id, copy.Target);
+            Assert.Equal(stored.Id, copy.Matched);
+            Assert.True(copy.Stage is MatchStage.SimHash or MatchStage.MinHash);
+        });
+        Assert.Equal(new[] { stored.Id.Value }, sink.StoredIds.OrderBy(id => id, StringComparer.Ordinal).ToArray());
+        Assert.Contains(audit.Events, auditEvent => auditEvent.Kind == AuditKind.New && auditEvent.Chunk == stored.Id);
+        Assert.Equal(workers - 1, audit.Events.Count(auditEvent => auditEvent.Kind == AuditKind.Aliased && auditEvent.Related == stored.Id));
+
+        var committed = 0;
+        foreach (var result in results)
+        {
+            var outcome = result.Outcomes[0];
+            var hash = await store.FindHashByTextIdAsync(result.Scope, outcome.Id);
+            if (outcome.Status == ChunkStatus.Stored)
+            {
+                Assert.NotNull(hash);
+                Assert.Equal(outcome.Id, await store.Exact.FindAsync(result.Scope, hash));
+                committed++;
+            }
+            else
+            {
+                Assert.Null(hash);
+            }
+        }
+
+        Assert.Equal(1, committed);
+    }
+
+    [SkippableFact]
+    public async Task A_loser_whose_vector_delete_fails_is_dead_lettered_and_not_stored()
+    {
+        var store = Store();
+        var scope = FreshScope();
+        var embedder = new GatedEmbedder(2);
+        var sink = new RecordingSink { OnDelete = _ => new InvalidOperationException("the vector store is down") };
+        var letters = new InMemoryDeadLetterStore();
+        var ingestor = CheckedIngestor(store, embedder, sink, letters, audit: null);
+        var texts = new[] { Text(Long), Edited(Long, 100) };
+
+        var results = await Task.WhenAll(
+            ingestor.IngestAsync(RequestIn(scope, "w1", texts[0])).AsTask(),
+            ingestor.IngestAsync(RequestIn(scope, "w2", texts[1])).AsTask());
+
+        Assert.Equal(1, results.Sum(result => result.Embedded));
+        Assert.Equal(1, results.Sum(result => result.DeadLetterCount));
+        var letter = Assert.Single(results.SelectMany(result => result.DeadLetters));
+        Assert.Equal(DeadLetterStage.VectorWrite, letter.Stage);
+        var failed = Assert.Single(results.SelectMany(result => result.Outcomes), outcome => outcome.Status == ChunkStatus.Failed);
+        Assert.Equal(letter.Chunk, failed.Id);
+        Assert.Null(await store.FindHashByTextIdAsync(scope, failed.Id));
+        var stored = Assert.Single(results.SelectMany(result => result.Outcomes), outcome => outcome.Status == ChunkStatus.Stored);
+        var storedHash = await store.FindHashByTextIdAsync(scope, stored.Id);
+        Assert.NotNull(storedHash);
+        Assert.Equal(stored.Id, await store.Exact.FindAsync(scope, storedHash));
+    }
+
+    private async Task AssertOneWinnerAsync(string[] texts, MatchStage? stage)
+    {
+        var store = Store();
+        var scope = FreshScope();
+        var reports = new DedupReport[texts.Length];
+        for (var i = 0; i < texts.Length; i++)
+        {
+            reports[i] = await Worker(store).DeduplicateAsync(scope, Chunks(texts[i]), new DedupClaimOptions("w" + i));
+            Assert.Equal(DedupOutcome.Unique, reports[i].Decisions[0].Outcome);
+            Assert.True(reports[i].Claims.Single().CheckNearDuplicates);
+        }
+
+        var barrier = new AsyncGate(texts.Length);
+        var results = await Task.WhenAll(reports.Select(report => CommitPast(store, report, barrier)));
+        var winner = Assert.Single(results, result => result.Status == CommitStatus.Committed);
+        var winnerIndex = Array.IndexOf(results, winner);
+        var winnerId = reports[winnerIndex].Decisions[0].Id;
+        Assert.All(results.Where(result => result.Status == CommitStatus.NearDuplicate), result =>
+        {
+            Assert.Equal(winnerId, result.NearDuplicateOf);
+            if (stage is { } expected)
+            {
+                Assert.Equal(expected, result.Stage);
+            }
+            else
+            {
+                Assert.True(result.Stage is MatchStage.SimHash or MatchStage.MinHash);
+            }
+        });
+        Assert.Equal(texts.Length - 1, results.Count(result => result.Status == CommitStatus.NearDuplicate));
+
+        var committed = 0;
+        for (var i = 0; i < reports.Length; i++)
+        {
+            var claim = reports[i].Claims.Single();
+            var found = await store.Exact.FindAsync(claim.Scope, claim.ExactHash);
+            if (found is null)
+            {
+                var taken = await store.ClaimAsync(new ClaimRequest(claim.Scope, claim.Id, claim.ExactHash, "later-" + i, TimeSpan.FromSeconds(60)));
+                Assert.Equal(ClaimStatus.Claimed, taken.Status);
+                await store.ReleaseAsync(new ReleaseRequest(claim.Scope, claim.Id, claim.ExactHash, "later-" + i) { LeaseToken = taken.LeaseToken });
+            }
+            else
+            {
+                committed++;
+                Assert.Equal(winnerId, found);
+            }
+        }
+
+        Assert.Equal(1, committed);
+        var neighbours = await store.SimHash.FindAsync(reports[winnerIndex].Claims.Single().Fingerprint, reports[winnerIndex].Claims.Single().Scope);
+        if (stage == MatchStage.SimHash)
+        {
+            Assert.Single(neighbours);
+        }
+
+        var loose = await store.MinHash.FindAsync(reports[winnerIndex].Claims.Single().Fingerprint, reports[winnerIndex].Claims.Single().Scope);
+        Assert.DoesNotContain(loose, match => match.Existing != winnerId);
+    }
+
+    private static async Task<CommitResult> CommitPast(IFingerprintStore store, DedupReport report, AsyncGate gate)
+    {
+        await gate.ArriveAsync();
+        return await store.CommitAsync(report.Claims.Single().ToCommit());
+    }
+
+    private ChunkIngestor CheckedIngestor(
+        IFingerprintStore store, IChunkEmbedder embedder, RecordingSink sink, IDeadLetterStore deadLetters, InMemoryAuditLog? audit)
+    {
+        var pipeline = RechunkPipeline.CreateBuilder()
+            .UseSimHash().UseMinHash()
+            .UseFingerprintStore(store)
+            .Configure(o =>
+            {
+                o.Failures.MaxAttempts = 2;
+                o.Failures.RetryDelay = TimeSpan.Zero;
+                o.Store.AutoRenewLeases = false;
+            })
+            .Build();
+        var writer = audit is null ? null : new AuditWriter(audit, new InMemoryAuditOutbox(), new AuditOptions(), time: Clock);
+        return new ChunkIngestor(pipeline, embedder, sink, deadLetters, time: Clock, audit: writer);
+    }
+
     private ChunkIngestor Ingestor(IFingerprintStore store, ScriptedEmbedder embedder, RecordingSink sink, IDeadLetterStore deadLetters)
     {
         var pipeline = RechunkPipeline.CreateBuilder()
@@ -835,6 +1199,48 @@ public abstract class FingerprintStoreContract : IDisposable
         return new ChunkIngestor(pipeline, embedder, sink, deadLetters, time: Clock);
     }
 
+    private static string FreshScope() => "near-" + Guid.NewGuid().ToString("N");
+
     private static IngestRequest Request(string holder, params string[] texts) =>
         new(Scope, new DocumentId("doc-1"), Chunks(texts), holder);
+
+    private static IngestRequest RequestIn(string scope, string holder, params string[] texts) =>
+        new(scope, new DocumentId("doc-1"), Chunks(texts), holder);
+
+    /// <summary>Lets every caller reach the same point without holding a thread while the others catch up.</summary>
+    private sealed class AsyncGate
+    {
+        private readonly int _count;
+        private int _arrived;
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public AsyncGate(int count) => _count = count;
+
+        public async Task ArriveAsync()
+        {
+            if (Interlocked.Increment(ref _arrived) == _count)
+            {
+                _ready.TrySetResult();
+            }
+
+            await _ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+    }
+
+    private sealed class GatedEmbedder : IChunkEmbedder
+    {
+        private readonly AsyncGate _gate;
+
+        public GatedEmbedder(int workers) => _gate = new AsyncGate(workers);
+
+        public string ModelId => "test-model";
+
+        public async ValueTask<IReadOnlyList<ReadOnlyMemory<float>>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken ct = default)
+        {
+            await _gate.ArriveAsync();
+            ct.ThrowIfCancellationRequested();
+            IReadOnlyList<ReadOnlyMemory<float>> vectors = texts.Select(t => (ReadOnlyMemory<float>)new float[] { t.Length, 1 }).ToList();
+            return vectors;
+        }
+    }
 }

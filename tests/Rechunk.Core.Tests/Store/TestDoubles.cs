@@ -142,7 +142,7 @@ public sealed class FlakyStore(IFingerprintStore inner) : IFingerprintStore
     public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, CancellationToken ct = default) =>
         inner.TryRenewLeaseAsync(request, ct);
 
-    public ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default) =>
+    public ValueTask<CommitResult> CommitAsync(CommitRequest request, CancellationToken ct = default) =>
         OnCommit?.Invoke(request) is { } error ? throw error : inner.CommitAsync(request, ct);
 
     public ValueTask<bool> ReleaseAsync(ReleaseRequest request, CancellationToken ct = default) => inner.ReleaseAsync(request, ct);

@@ -29,12 +29,18 @@ public sealed class BandedSimHashIndex : INearDuplicateIndex
 
     public ValueTask AddAsync(ChunkId id, string scope, ChunkFingerprint fingerprint, CancellationToken ct = default)
     {
+        var write = Describe(scope, id, fingerprint);
+        return _storage.PutAsync(scope, BandKind.SimHash, write.Id, write.Payload, write.Keys, ct);
+    }
+
+    internal BandWrite Describe(string scope, ChunkId id, ChunkFingerprint fingerprint)
+    {
         var payload = new byte[32];
         BinaryPrimitives.WriteUInt64LittleEndian(payload, fingerprint.SimHash);
         BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(8), fingerprint.GuardSignature);
         BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(16), fingerprint.ContentSignature);
         BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(24), fingerprint.IdentifierSignature);
-        return _storage.PutAsync(scope, BandKind.SimHash, id.Value, Seal(scope, id.Value, payload), Keys(scope, fingerprint.SimHash), ct);
+        return new BandWrite(id.Value, Seal(scope, id.Value, payload), Keys(scope, fingerprint.SimHash));
     }
 
     public async ValueTask RemoveAsync(ChunkId id, string scope, CancellationToken ct = default)

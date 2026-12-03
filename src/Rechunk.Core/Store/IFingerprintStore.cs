@@ -43,8 +43,11 @@ public interface IFingerprintStore
     /// Makes a claim final. Safe to call twice. If the lease ran out but nobody took the hash over, the
     /// original holder can still commit. Says NotHeld when somebody else owns it now or the claim is gone.
     /// When the request carries a lease token, the pending row has to carry that same token.
+    /// A token that does not match is NotHeld even if a near duplicate is already committed.
+    /// When the request asks for the near duplicate check, a committed match in the same scope wins instead:
+    /// the claim is released and the result names that chunk.
     /// </summary>
-    ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default);
+    ValueTask<CommitResult> CommitAsync(CommitRequest request, CancellationToken ct = default);
 
     /// <summary>
     /// Drops a pending claim, and anything it added to the near indexes. Does nothing for a committed hash or for
@@ -181,6 +184,20 @@ public sealed record CommitRequest(
     /// Leave it empty to match on the holder and the chunk, which is what older callers do.
     /// </summary>
     public string? LeaseToken { get; init; }
+
+    /// <summary>
+    /// When true, and this commit would add the chunk to the near indexes, the store looks for a committed
+    /// near duplicate in the same scope. If one is there, the claim is released and the result names that chunk.
+    /// A lease token that does not match is reported as not held and is not turned into a near duplicate.
+    /// Leave this false for an alias, for the Flag policy, and for a caller that wants the older commit.
+    /// </summary>
+    public bool CheckNearDuplicates { get; init; }
+
+    /// <summary>
+    /// Chunks the near duplicate check must ignore. A revision passes the old chunks of the same document
+    /// that are about to be replaced, so the new text is not dropped because it is close to the text it replaces.
+    /// </summary>
+    public IReadOnlySet<ChunkId>? NearExclude { get; init; }
 }
 
 public enum CommitStatus
@@ -192,6 +209,20 @@ public enum CommitStatus
 
     /// <summary>The claim is not yours (any more) so nothing was committed.</summary>
     NotHeld,
+
+    /// <summary>
+    /// A committed near duplicate was already in this scope. The claim was released and the chunk was not
+    /// added to the near indexes. CommitResult.NearDuplicateOf is the chunk that won.
+    /// </summary>
+    NearDuplicate,
+}
+
+/// <summary>
+/// What a commit did. NearDuplicateOf and Stage are set only when Status is NearDuplicate.
+/// </summary>
+public readonly record struct CommitResult(CommitStatus Status, ChunkId? NearDuplicateOf = null, MatchStage? Stage = null)
+{
+    public static implicit operator CommitStatus(CommitResult result) => result.Status;
 }
 
 public sealed record ReleaseRequest(string Scope, ChunkId Id, ReadOnlyMemory<byte> ExactHash, string Holder)
@@ -228,11 +259,13 @@ public sealed record ChunkClaim(
     string Holder,
     ChunkFingerprint Fingerprint,
     ChunkId? AliasOf = null,
-    string? LeaseToken = null)
+    string? LeaseToken = null,
+    bool CheckNearDuplicates = false)
 {
     public CommitRequest ToCommit() => new(Scope, Id, ExactHash, Holder, AliasOf, AliasOf is null ? Fingerprint : null)
     {
         LeaseToken = LeaseToken,
+        CheckNearDuplicates = AliasOf is null && CheckNearDuplicates,
     };
 
     public ReleaseRequest ToRelease() => new(Scope, Id, ExactHash, Holder)

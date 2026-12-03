@@ -36,12 +36,9 @@ Things that follow from this:
 
 ## Near duplicates
 
-The near duplicate stages only know about committed chunks. That has two consequences:
+The near duplicate stages only know about committed chunks. A chunk that is still pending is not a match, so two workers can both pass the check and both embed. The commit looks again, in the same step that makes the hash final and writes the near index. Exactly one of those workers inserts the chunk. The other releases its claim and is told which committed chunk won. The ingestor deletes the vector it wrote for the loser and reports the chunk as a near duplicate. A lease token that does not match is still a lost claim, even when a near duplicate is already committed. Chunks in different scopes never match. With the Flag policy both copies are stored.
 
-- A chunk that is pending on another worker is not matched by SimHash or MinHash. Two near duplicates that are processed at the same moment on different workers can both be embedded. Exact repeats are always settled correctly.
-- Inside one batch the pipeline does catch near duplicates of a chunk that is still pending. The second chunk gets a claim that waits for the first. The ingestor commits it after the first chunk is committed, and releases it if the first one failed, so it never points at a chunk that has no vector.
-
-If this matters for you, make the batches bigger, or send the chunks of one document to one worker.
+Inside one batch the pipeline still catches a near duplicate of a chunk that is pending in that same batch. The second chunk waits for the first. It is committed after the first commit, and released if the first one was not stored.
 
 ## Using it
 
@@ -154,7 +151,7 @@ The stores do not reference each other. `AddRechunkSqlServer` registers all six,
 - **Clocks.** Leases use the clock of the worker that claims or checks them. Keep the lease much longer than the difference between your workers' clocks. Five minutes is a safe default for NTP synced machines.
 - **Renewal.** While `ChunkIngestor` is embedding, it renews each claim it holds. The gap is one third of the lease unless you set `Store.LeaseRenewInterval`. Set `Store.AutoRenewLeases` to false to leave that to the caller. `TryRenewLeaseAsync` extends the lease only when the lease token still matches. Commit and release do the same when you pass the token, so a worker that lost the lease cannot clear a newer claim. If you leave the token out, the store still matches on holder and chunk. A worker whose lease ran out can still commit if nobody took the hash over, and gets `NotHeld` (counted in `IngestResult.LostClaims`) if somebody did. Writing the same vector twice is harmless because ids come from the text and the upsert replaces.
 - **A vector can exist without a commit.** If the vector is written and the commit then fails for good, the chunk is dead lettered and its claim is released. The vector stays. Replay writes the same id again and commits it.
-- **Cross worker near duplicate races** are described above. The exact stage has no such gap.
+- **Cross worker near duplicates** can both be embedded. The commit keeps one of them, and the ingestor removes the other vector. The exact stage has no such gap. See the section above.
 - **Dry run** with a shared store claims nothing and writes nothing, same as before.
 - **Redis Cluster** is designed for through the hash tags but has only been tested on a single Redis.
 - **Scripts** are sent with `EVAL`. `EVALSHA` caching would save some bandwidth and is not done.

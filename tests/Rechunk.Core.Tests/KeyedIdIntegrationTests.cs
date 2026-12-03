@@ -89,7 +89,7 @@ public class KeyedIdIntegrationTests
             var (pipeline, store) = Open(keys, file.ConnectionString);
             var report = await pipeline.DeduplicateAsync("docs", new[] { new ChunkInput(0, text) }, new DedupClaimOptions("holder"));
             id = report.Decisions[0].Id;
-            Assert.Equal(CommitStatus.Committed, await store.CommitAsync(report.Decisions[0].Claim!.ToCommit()));
+            Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(report.Decisions[0].Claim!.ToCommit())).Status);
         }
 
         var before = await ReadExact(file.ConnectionString, "docs");

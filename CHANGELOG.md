@@ -7,6 +7,9 @@ All notable changes to Rechunk are listed here.
 ### Lease renewal
 A claim now carries a lease token. `TryRenewLeaseAsync` extends that claim only when the token still matches. Commit and release do the same when a token is passed, so a worker that lost the lease cannot clear a newer one. SQLite and SQL Server add a `lease_token` column to an existing exact table. The ingestor renews claims while embedding, at one third of the lease, unless `Store.AutoRenewLeases` is set false.
 
+### Concurrent near duplicates
+A commit that is going to add a chunk to the near indexes checks SimHash and MinHash in the same step that makes the hash final. When another worker has already committed a near duplicate in that scope, the claim is released and `CommitResult.NearDuplicateOf` names the chunk that won. The ingestor deletes the vector it wrote for the loser and counts the chunk as a duplicate. A lease token that does not match is still `NotHeld`. The check uses the same guards and the same MinHash confirmation as the pipeline. The Flag policy stores both chunks. No table change is required.
+
 ## 0.4.0 - 2026-12-01
 
 ### SQL Server

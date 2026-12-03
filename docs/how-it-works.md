@@ -91,7 +91,7 @@ A chunk that is skipped as a near duplicate is not added to the near indexes. Th
 
 On a near hit the decision also carries the stage, the SimHash distance when there is one, and the Jaccard estimate when MinHash looked at the pair.
 
-On a miss the chunk is remembered under its own id. With the in memory indexes that happens as soon as the decision is made, which is before your code writes the vector. A crash in between can leave the text marked as seen with no vector. The shared store stays pending until you commit, and commit is after the vector write. Until that commit, other workers do not treat it as a near duplicate. Exact repeats are settled by the claim, including across workers, so only one of them embeds.
+On a miss the chunk is remembered under its own id. With the in memory indexes that happens as soon as the decision is made, which is before your code writes the vector. A crash in between can leave the text marked as seen with no vector. The shared store stays pending until you commit, and commit is after the vector write. Until that commit, other workers do not treat it as a near duplicate. The commit checks again, and only one of two near duplicates is inserted. Exact repeats are settled by the claim, including across workers, so only one of them embeds.
 
 A skipped near duplicate still records an exact row that points at the chunk it matched, so the same text is an exact hit the next time. Inside one batch, a near duplicate of a chunk that is still pending waits on that chunk. It is committed after the first commit, and released if the first one failed, so it never points at a chunk that has no vector. A second copy of the exact same text in that batch is a duplicate at once.
 
@@ -190,7 +190,7 @@ sequenceDiagram
 
 The lease does not renew itself. Set `Store.LeaseDuration` longer than the slowest embed plus the vector write. Five minutes is the default. Clocks are the workers' clocks, so keep the lease much longer than any skew.
 
-Near stages only see committed chunks. Two near duplicates in flight on different workers can both be embedded. An exact repeat is claimed once, so only one worker embeds it.
+Near stages only see committed chunks, so two near duplicates in flight can both be embedded. The commit keeps one and the other worker is told which chunk won. An exact repeat is claimed once, so only one worker embeds it.
 
 SQLite is one writer at a time on one file, which is enough for one machine. Redis (5 or newer) is the one to use when instances come and go. Keys for one scope share a hash tag. It has been tested on a single Redis, not on a cluster. The full lifecycle, the queue sample, and the limits are in [shared-store.md](shared-store.md).
 
@@ -268,7 +268,7 @@ These match the current code.
 
 - Short chunks are a poor fit for the near stages. Under 20 tokens only the exact hash runs. On the dotnet/docs sample, near pairs under that length were headings, boilerplate and short parameter lines, and one substituted word often changed the meaning. SimHash on a short chunk moves by several bits for a one word edit. MinHash is aimed at "about 90 percent the same", not at a call that sits on the 0.85 line. PAWS recall at the defaults is 1.0% (34 of 3536 paraphrases). Those pairs are rewordings, not near copies, so most are not close enough to merge.
 - A skipped near duplicate is not inserted into the near indexes, so a chain of small edits stops at the first stored chunk.
-- Two workers that see near duplicates of each other at the same time can both embed. An exact repeat is claimed once. The claim lease does not renew while the embedder is still running.
+- Two workers that embed near duplicates of each other at the same time still embed both. The commit keeps one. The other is reported as a near duplicate and its vector is removed. An exact repeat is claimed once. The ingestor renews the claim lease while the embedder is running.
 - Masking runs before the hash. The chunk id is the hash of the masked text, and two chunks that differ only by an email become one. Turning masking on does not rewrite chunks already stored. The next revision sees the masked form as new text.
 - Adding a language tag changes the chunk id. Old untagged rows stay untagged until you ingest them again. Until then they only match other untagged chunks.
 - The built in PII rules miss names, street addresses, and numbers that have no checksum and no context word. Data already in the index is not scanned when you enable the scan.

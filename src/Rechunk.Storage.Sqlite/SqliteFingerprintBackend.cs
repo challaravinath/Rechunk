@@ -111,6 +111,65 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         return ValueTask.FromResult(result);
     }
 
+    public ValueTask<CommitResult> CommitExclusiveAsync(
+        CommitRequest request,
+        Func<CancellationToken, ValueTask<NearDuplicateMatch?>> decide,
+        BandWrite? simHash,
+        BandWrite? minHash,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(decide);
+        ct.ThrowIfCancellationRequested();
+        var owner = (request.AliasOf ?? request.Id).Value;
+
+        // BEGIN IMMEDIATE keeps every other writer out until this returns, including the read inside decide.
+        // That read opens its own connection. In WAL mode a reader can see the last commit while this write lock is held.
+        var result = _db.InTransaction(connection =>
+        {
+            SqliteKeyedMigration.ThrowIfBusy(connection, request.Scope);
+            var row = ReadRow(connection, request.Scope, request.ExactHash.Span);
+            if (row is null)
+            {
+                return new CommitResult(CommitStatus.NotHeld);
+            }
+
+            var current = row.Value;
+            if (current.Committed)
+            {
+                if (current.Chunk != owner)
+                {
+                    return new CommitResult(CommitStatus.NotHeld);
+                }
+
+                WriteBands(connection, request.Scope, simHash, minHash);
+                return new CommitResult(CommitStatus.AlreadyCommitted);
+            }
+
+            if (current.Holder != request.Holder || current.Chunk != request.Id.Value || !LeaseTokens.Matches(current.LeaseToken, request.LeaseToken))
+            {
+                return new CommitResult(CommitStatus.NotHeld);
+            }
+
+            var winner = decide(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            if (winner is not null && winner.Existing != request.Id)
+            {
+                if (!DeletePending(connection, request))
+                {
+                    return new CommitResult(CommitStatus.NotHeld);
+                }
+
+                return new CommitResult(CommitStatus.NearDuplicate, winner.Existing, winner.Stage);
+            }
+
+            Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId, string.Empty);
+            WriteBands(connection, request.Scope, simHash, minHash);
+            return new CommitResult(CommitStatus.Committed);
+        });
+
+        return ValueTask.FromResult(result);
+    }
+
     public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, DateTimeOffset now, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -233,30 +292,7 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         _db.InTransaction(connection =>
         {
             SqliteKeyedMigration.ThrowIfBusy(connection, scope);
-            using (var entry = connection.CreateCommand())
-            {
-                entry.CommandText = "INSERT OR REPLACE INTO rechunk_band_entry (scope, kind, id, payload) VALUES ($scope, $kind, $id, $payload)";
-                entry.Parameters.AddWithValue("$scope", scope);
-                entry.Parameters.AddWithValue("$kind", (int)kind);
-                entry.Parameters.AddWithValue("$id", id);
-                entry.Parameters.AddWithValue("$payload", payload);
-                entry.ExecuteNonQuery();
-            }
-
-            using var key = connection.CreateCommand();
-            key.CommandText = "INSERT OR IGNORE INTO rechunk_band_key (scope, kind, band, key, id) VALUES ($scope, $kind, $band, $key, $id)";
-            var band = key.Parameters.Add("$band", SqliteType.Integer);
-            var value = key.Parameters.Add("$key", SqliteType.Integer);
-            key.Parameters.AddWithValue("$scope", scope);
-            key.Parameters.AddWithValue("$kind", (int)kind);
-            key.Parameters.AddWithValue("$id", id);
-            foreach (var k in keys)
-            {
-                band.Value = k.Band;
-                value.Value = unchecked((long)k.Key);
-                key.ExecuteNonQuery();
-            }
-
+            PutBands(connection, scope, kind, id, payload, keys);
             return true;
         });
 
@@ -411,6 +447,59 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         command.Parameters.AddWithValue("$hash", hashVersion);
         command.Parameters.AddWithValue("$key", keyVersion);
         command.ExecuteNonQuery();
+    }
+
+    private static bool DeletePending(SqliteConnection connection, CommitRequest request)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "DELETE FROM rechunk_exact WHERE scope = $scope AND hash = $hash AND committed = 0 AND holder = $holder AND chunk = $chunk AND ($token = '' OR lease_token = $token)";
+        command.Parameters.AddWithValue("$scope", request.Scope);
+        command.Parameters.AddWithValue("$hash", request.ExactHash.ToArray());
+        command.Parameters.AddWithValue("$holder", request.Holder);
+        command.Parameters.AddWithValue("$chunk", request.Id.Value);
+        command.Parameters.AddWithValue("$token", request.LeaseToken ?? string.Empty);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    private static void WriteBands(SqliteConnection connection, string scope, BandWrite? simHash, BandWrite? minHash)
+    {
+        if (simHash is { } sim)
+        {
+            PutBands(connection, scope, BandKind.SimHash, sim.Id, sim.Payload, sim.Keys);
+        }
+
+        if (minHash is { } min)
+        {
+            PutBands(connection, scope, BandKind.MinHash, min.Id, min.Payload, min.Keys);
+        }
+    }
+
+    private static void PutBands(SqliteConnection connection, string scope, BandKind kind, string id, byte[] payload, IReadOnlyList<BandKey> keys)
+    {
+        using (var entry = connection.CreateCommand())
+        {
+            entry.CommandText = "INSERT OR REPLACE INTO rechunk_band_entry (scope, kind, id, payload) VALUES ($scope, $kind, $id, $payload)";
+            entry.Parameters.AddWithValue("$scope", scope);
+            entry.Parameters.AddWithValue("$kind", (int)kind);
+            entry.Parameters.AddWithValue("$id", id);
+            entry.Parameters.AddWithValue("$payload", payload);
+            entry.ExecuteNonQuery();
+        }
+
+        using var key = connection.CreateCommand();
+        key.CommandText = "INSERT OR IGNORE INTO rechunk_band_key (scope, kind, band, key, id) VALUES ($scope, $kind, $band, $key, $id)";
+        var band = key.Parameters.Add("$band", SqliteType.Integer);
+        var value = key.Parameters.Add("$key", SqliteType.Integer);
+        key.Parameters.AddWithValue("$scope", scope);
+        key.Parameters.AddWithValue("$kind", (int)kind);
+        key.Parameters.AddWithValue("$id", id);
+        foreach (var k in keys)
+        {
+            band.Value = k.Band;
+            value.Value = unchecked((long)k.Key);
+            key.ExecuteNonQuery();
+        }
     }
 
     private static Row? ReadRow(SqliteConnection connection, string scope, ReadOnlySpan<byte> hash)

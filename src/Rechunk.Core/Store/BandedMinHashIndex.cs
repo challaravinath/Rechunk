@@ -37,6 +37,12 @@ public sealed class BandedMinHashIndex : IMinHashIndex
 
     public ValueTask AddAsync(ChunkId id, string scope, ChunkFingerprint fingerprint, CancellationToken ct = default)
     {
+        var write = Describe(scope, id, fingerprint);
+        return _storage.PutAsync(scope, BandKind.MinHash, write.Id, write.Payload, write.Keys, ct);
+    }
+
+    internal BandWrite Describe(string scope, ChunkId id, ChunkFingerprint fingerprint)
+    {
         var signature = fingerprint.MinHash.Span;
         CheckLength(signature);
 
@@ -49,7 +55,7 @@ public sealed class BandedMinHashIndex : IMinHashIndex
             BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(HeaderBytes + (4 * i)), signature[i]);
         }
 
-        return _storage.PutAsync(scope, BandKind.MinHash, id.Value, Seal(scope, id.Value, payload), Keys(scope, signature), ct);
+        return new BandWrite(id.Value, Seal(scope, id.Value, payload), Keys(scope, signature));
     }
 
     public async ValueTask RemoveAsync(ChunkId id, string scope, CancellationToken ct = default)
