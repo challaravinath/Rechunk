@@ -13,6 +13,7 @@ namespace Rechunk;
 ///   Release  called when the work failed. The pending claim is dropped so the next try can take it.
 ///
 /// If a worker dies and never calls Commit or Release, the lease runs out and another holder can take over.
+/// That takeover is a new claim with a new lease token. The previous token can no longer renew, commit or release.
 /// Everything is scoped per tenant, nothing matches across scopes.
 /// </summary>
 public interface IFingerprintStore
@@ -33,14 +34,22 @@ public interface IFingerprintStore
     ValueTask<ClaimResult> ClaimAsync(ClaimRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// Moves the lease end forward. Succeeds only when the row is still pending and the lease token is the one
+    /// this claim was given. Returns false when the claim was committed, released, or taken by someone else.
+    /// </summary>
+    ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, CancellationToken ct = default);
+
+    /// <summary>
     /// Makes a claim final. Safe to call twice. If the lease ran out but nobody took the hash over, the
     /// original holder can still commit. Says NotHeld when somebody else owns it now or the claim is gone.
+    /// When the request carries a lease token, the pending row has to carry that same token.
     /// </summary>
     ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default);
 
     /// <summary>
     /// Drops a pending claim, and anything it added to the near indexes. Does nothing for a committed hash or for
-    /// a claim that belongs to somebody else. Says whether a claim was dropped.
+    /// a claim that belongs to somebody else. Says whether a claim was dropped. When the request carries a lease
+    /// token, the pending row has to carry that same token.
     /// </summary>
     ValueTask<bool> ReleaseAsync(ReleaseRequest request, CancellationToken ct = default);
 
@@ -145,7 +154,11 @@ public enum ClaimStatus
     InFlight,
 }
 
-public readonly record struct ClaimResult(ClaimStatus Status, ChunkId Owner, DateTimeOffset? LeaseUntil = null)
+/// <summary>
+/// Status, owner and lease end for one claim. LeaseToken is set when the caller won, and empty otherwise.
+/// Pass it to renew, commit and release.
+/// </summary>
+public readonly record struct ClaimResult(ClaimStatus Status, ChunkId Owner, DateTimeOffset? LeaseUntil = null, string? LeaseToken = null)
 {
     /// <summary>True when the caller holds the claim and should do the work.</summary>
     public bool Won => Status is ClaimStatus.Claimed or ClaimStatus.Renewed or ClaimStatus.TakenOver;
@@ -161,7 +174,14 @@ public sealed record CommitRequest(
     ReadOnlyMemory<byte> ExactHash,
     string Holder,
     ChunkId? AliasOf = null,
-    ChunkFingerprint? Fingerprint = null);
+    ChunkFingerprint? Fingerprint = null)
+{
+    /// <summary>
+    /// The lease token from the claim. When set, the row is committed only if it is still pending under this token.
+    /// Leave it empty to match on the holder and the chunk, which is what older callers do.
+    /// </summary>
+    public string? LeaseToken { get; init; }
+}
 
 public enum CommitStatus
 {
@@ -174,7 +194,25 @@ public enum CommitStatus
     NotHeld,
 }
 
-public sealed record ReleaseRequest(string Scope, ChunkId Id, ReadOnlyMemory<byte> ExactHash, string Holder);
+public sealed record ReleaseRequest(string Scope, ChunkId Id, ReadOnlyMemory<byte> ExactHash, string Holder)
+{
+    /// <summary>
+    /// The lease token from the claim. When set, the claim is released only if it is still pending under this token.
+    /// Leave it empty to match on the holder and the chunk.
+    /// </summary>
+    public string? LeaseToken { get; init; }
+}
+
+/// <summary>
+/// Ask to keep a pending claim. LeaseToken has to be the one the claim returned. Lease is how far to move the end, measured from now.
+/// </summary>
+public sealed record RenewLeaseRequest(
+    string Scope,
+    ChunkId Id,
+    ReadOnlyMemory<byte> ExactHash,
+    string Holder,
+    string LeaseToken,
+    TimeSpan Lease);
 
 /// <summary>
 /// What a dedup run hands back for a chunk it claimed. Pass it to the store to commit or release once you
@@ -189,9 +227,35 @@ public sealed record ChunkClaim(
     ReadOnlyMemory<byte> ExactHash,
     string Holder,
     ChunkFingerprint Fingerprint,
-    ChunkId? AliasOf = null)
+    ChunkId? AliasOf = null,
+    string? LeaseToken = null)
 {
-    public CommitRequest ToCommit() => new(Scope, Id, ExactHash, Holder, AliasOf, AliasOf is null ? Fingerprint : null);
+    public CommitRequest ToCommit() => new(Scope, Id, ExactHash, Holder, AliasOf, AliasOf is null ? Fingerprint : null)
+    {
+        LeaseToken = LeaseToken,
+    };
 
-    public ReleaseRequest ToRelease() => new(Scope, Id, ExactHash, Holder);
+    public ReleaseRequest ToRelease() => new(Scope, Id, ExactHash, Holder)
+    {
+        LeaseToken = LeaseToken,
+    };
+
+    public RenewLeaseRequest ToRenew(TimeSpan lease) =>
+        new(Scope, Id, ExactHash, Holder, LeaseToken ?? string.Empty, lease);
+}
+
+internal static class LeaseTokens
+{
+    public static string New() => Guid.NewGuid().ToString("N");
+
+    /// <summary>An empty token keeps the older holder and chunk check. A token that was passed has to match the stored one.</summary>
+    public static bool Matches(string? stored, string? supplied)
+    {
+        if (string.IsNullOrEmpty(supplied))
+        {
+            return true;
+        }
+
+        return string.Equals(stored ?? string.Empty, supplied, StringComparison.Ordinal);
+    }
 }

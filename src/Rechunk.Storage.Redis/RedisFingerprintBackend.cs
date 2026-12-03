@@ -62,39 +62,43 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
             end
           end
         end
-        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'lease', 'text')
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'lease', 'text', 'token')
         if not row[1] then
-          redis.call('HSET', KEYS[1], 'chunk', ARGV[1], 'committed', '0', 'holder', ARGV[2], 'lease', ARGV[3], 'hv', hv, 'kv', kv, 'text', ARGV[1])
+          redis.call('HSET', KEYS[1], 'chunk', ARGV[1], 'committed', '0', 'holder', ARGV[2], 'lease', ARGV[3], 'hv', hv, 'kv', kv, 'text', ARGV[1], 'token', ARGV[9])
           redis.call('HSET', KEYS[3], ARGV[1], ARGV[7])
-          return {0, ARGV[1], ARGV[3], hv, kv}
+          return {0, ARGV[1], ARGV[3], hv, kv, ARGV[9]}
         end
         local rh = redis.call('HGET', KEYS[1], 'hv') or '1'
         local rk = redis.call('HGET', KEYS[1], 'kv') or '0'
         if rh ~= hv or rk ~= kv then
-          return {5, '', '0', rh, rk}
+          return {5, '', '0', rh, rk, ''}
         end
         if row[2] == '1' then
-          return {3, row[1], '0', hv, kv}
+          return {3, row[1], '0', hv, kv, ''}
         end
         if row[3] == ARGV[2] and row[1] == ARGV[1] then
-          redis.call('HSET', KEYS[1], 'lease', ARGV[3])
+          local token = row[6]
+          if not token or token == '' then
+            token = ARGV[9]
+          end
+          redis.call('HSET', KEYS[1], 'lease', ARGV[3], 'token', token)
           redis.call('HSET', KEYS[3], ARGV[1], ARGV[7])
-          return {1, ARGV[1], ARGV[3], hv, kv}
+          return {1, ARGV[1], ARGV[3], hv, kv, token}
         end
         if tonumber(row[4]) <= tonumber(ARGV[4]) then
-          if row[6] and row[6] ~= ARGV[1] then
-            redis.call('HDEL', KEYS[3], row[6])
+          if row[5] and row[5] ~= '' and row[5] ~= ARGV[1] then
+            redis.call('HDEL', KEYS[3], row[5])
           end
-          redis.call('HSET', KEYS[1], 'chunk', ARGV[1], 'holder', ARGV[2], 'lease', ARGV[3], 'hv', hv, 'kv', kv, 'text', ARGV[1])
+          redis.call('HSET', KEYS[1], 'chunk', ARGV[1], 'holder', ARGV[2], 'lease', ARGV[3], 'hv', hv, 'kv', kv, 'text', ARGV[1], 'token', ARGV[9])
           redis.call('HSET', KEYS[3], ARGV[1], ARGV[7])
-          return {2, ARGV[1], ARGV[3], hv, kv}
+          return {2, ARGV[1], ARGV[3], hv, kv, ARGV[9]}
         end
-        return {4, row[1], row[4], hv, kv}
+        return {4, row[1], row[4], hv, kv, ''}
         """;
 
     // Replies with the CommitStatus values: 0 committed, 1 already committed, 2 not held.
     private const string CommitScript = """
-        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder')
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'token')
         if not row[1] then
           return 2
         end
@@ -106,11 +110,26 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
           return 2
         end
         if row[3] == ARGV[2] and row[1] == ARGV[1] then
-          redis.call('HSET', KEYS[1], 'chunk', ARGV[3], 'committed', '1', 'holder', '', 'lease', '0')
+          if ARGV[5] ~= '' and (row[4] or '') ~= ARGV[5] then
+            return 2
+          end
+          redis.call('HSET', KEYS[1], 'chunk', ARGV[3], 'committed', '1', 'holder', '', 'lease', '0', 'token', '')
           redis.call('SADD', KEYS[2], ARGV[4])
           return 0
         end
         return 2
+        """;
+
+    private const string RenewScript = """
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'token')
+        if not row[1] or row[2] == '1' then
+          return 0
+        end
+        if ARGV[3] == '' or row[1] ~= ARGV[1] or row[3] ~= ARGV[2] or (row[4] or '') ~= ARGV[3] then
+          return 0
+        end
+        redis.call('HSET', KEYS[1], 'lease', ARGV[4])
+        return 1
         """;
 
     private const string RemoveOwnedScript = """
@@ -125,8 +144,11 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         """;
 
     private const string ReleaseScript = """
-        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'text')
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'text', 'token')
         if row[1] and row[2] ~= '1' and row[3] == ARGV[2] and row[1] == ARGV[1] then
+          if ARGV[3] ~= '' and (row[5] or '') ~= ARGV[3] then
+            return 0
+          end
           if row[4] then redis.call('HDEL', KEYS[2], row[4]) end
           redis.call('DEL', KEYS[1])
           return 1
@@ -189,7 +211,7 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         var reply = (RedisResult[])(await Db.ScriptEvaluateAsync(
             ClaimScript,
             [_keys.Exact(request.Scope, request.ExactHash.Span), _keys.ScopeVersion(request.Scope), _keys.TextIds(request.Scope)],
-            [request.Id.Value, request.Holder, until, now.ToUnixTimeMilliseconds(), request.HashVersion, request.KeyVersion, hashHex, _keys.ExactPattern(request.Scope)]).ConfigureAwait(false))!;
+            [request.Id.Value, request.Holder, until, now.ToUnixTimeMilliseconds(), request.HashVersion, request.KeyVersion, hashHex, _keys.ExactPattern(request.Scope), LeaseTokens.New()]).ConfigureAwait(false))!;
 
         var code = (int)reply[0];
         if (code == 5)
@@ -217,7 +239,14 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         DateTimeOffset? leaseUntil = status == ClaimStatus.AlreadyCommitted
             ? null
             : DateTimeOffset.FromUnixTimeMilliseconds(long.Parse((string)reply[2]!, System.Globalization.CultureInfo.InvariantCulture));
-        return new ClaimResult(status, owner, leaseUntil);
+        string? leaseToken = null;
+        if (status is ClaimStatus.Claimed or ClaimStatus.Renewed or ClaimStatus.TakenOver && reply.Length > 5)
+        {
+            var raw = (string)reply[5]!;
+            leaseToken = string.IsNullOrEmpty(raw) ? null : raw;
+        }
+
+        return new ClaimResult(status, owner, leaseUntil, leaseToken);
     }
 
     public async ValueTask<CommitStatus> CommitAsync(CommitRequest request, CancellationToken ct = default)
@@ -231,8 +260,26 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         var reply = await Db.ScriptEvaluateAsync(
             CommitScript,
             [_keys.Exact(request.Scope, request.ExactHash.Span), _keys.Owned(request.Scope, owner)],
-            [request.Id.Value, request.Holder, owner, hashHex]).ConfigureAwait(false);
+            [request.Id.Value, request.Holder, owner, hashHex, request.LeaseToken ?? string.Empty]).ConfigureAwait(false);
         return (CommitStatus)(int)reply;
+    }
+
+    public async ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(request.LeaseToken) || request.Lease <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        await RedisKeyedMigration.ThrowIfBusyAsync(Db, _keys, request.Scope).ConfigureAwait(false);
+        var until = (now + request.Lease).ToUnixTimeMilliseconds();
+        var reply = await Db.ScriptEvaluateAsync(
+            RenewScript,
+            [_keys.Exact(request.Scope, request.ExactHash.Span)],
+            [request.Id.Value, request.Holder, request.LeaseToken, until]).ConfigureAwait(false);
+        return (int)reply == 1;
     }
 
     public async ValueTask<bool> ReleaseAsync(ReleaseRequest request, CancellationToken ct = default)
@@ -244,7 +291,7 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         var reply = await Db.ScriptEvaluateAsync(
             ReleaseScript,
             [_keys.Exact(request.Scope, request.ExactHash.Span), _keys.TextIds(request.Scope)],
-            [request.Id.Value, request.Holder]).ConfigureAwait(false);
+            [request.Id.Value, request.Holder, request.LeaseToken ?? string.Empty]).ConfigureAwait(false);
         return (int)reply == 1;
     }
 
