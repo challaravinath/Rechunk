@@ -2,7 +2,7 @@
 
 All notable changes to Rechunk are listed here.
 
-## Unreleased
+## 0.5.0 - 2026-12-03
 
 ### Resumable erasure
 Erasure by subject, document, source or chunk id now stores a plan before it deletes anything. The plan freezes the chunk ids, documents and subject id it captured. While that plan is unfinished, a revision that would write one of them back is refused. Deletes run in batches, and each finished batch is written back to the plan. If the vector store throws, or the process stops, the plan is still there. `ListIncompleteErasuresAsync` finds it, and `ResumeErasureAsync` continues with the chunks that are left. `ConfirmErasureAsync` marks the plan finished, writes the audit event, and signs the HMAC-SHA256 receipt only after every planned delete has succeeded. Resuming or confirming a finished plan returns that same receipt and does not delete again. `EraseAsync`, `EraseChunksAsync`, `EraseTextAsync`, `EraseFindingsAsync` and `EraseSubjectAsync` run the three steps themselves. In memory, SQLite, Redis and SQL Server all store the plan. An existing SQLite or SQL Server database gains the plan tables the next time it is opened.
