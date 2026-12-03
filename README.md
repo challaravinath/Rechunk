@@ -150,7 +150,7 @@ docs/
 
 ## Roadmap
 
-0.4.0 is shipped (SQL Server and Azure SQL parity, .NET 10 and .NET 8 multi-targeting, and reproducible public-data benchmarks). Next is 0.5.0: lease renewal with fencing tokens, lock-free concurrent near-duplicate handling, atomic resumable erasure, crash-window claim sweeping, and versioned receipt verification. Real-process chaos proofs follow in 0.6.x, live vector DB storage checks in 0.7.0, and the HTTP sidecar plus Python adapters in 0.8.x.
+0.5.0 is shipped: lease renewal with fencing tokens, lock-free concurrent near-duplicate handling, atomic resumable erasure, crash-window claim sweeping, and versioned receipt verification. Real-process chaos proofs follow in 0.6.x, live vector DB storage checks in 0.7.0, and the HTTP sidecar plus Python adapters in 0.8.x.
 
 The full breakdown by version is in [ROADMAP.md](ROADMAP.md).
 
