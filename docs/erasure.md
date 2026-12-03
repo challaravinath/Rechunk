@@ -67,7 +67,31 @@ Every erase writes one `ErasureReceipt` event, and one `Erased` event per chunk 
 
 It does not hold text. The Reason is kept as you gave it (cut at 200 characters, line breaks removed), so do not put personal data in it. Use a ticket number. `EraseResult.ReceiptId` is the id of the event, and the result also counts `Documents`, `Chunks`, `VectorsDeleted` and `StateRowsDeleted`. A tracker without an audit log still erases, and returns no receipt.
 
-If the erase fails half way, for example because the vector store is down, it writes a receipt with the count `incomplete` and throws. The documents that were changed stay changed, and the vectors that could not be deleted stay marked. Run the same erase again, it finishes the delete.
+If the erase fails half way, for example because the vector store is down, it writes a receipt with the count `incomplete` and throws. The documents that were changed stay changed, and the vectors that could not be deleted stay on the plan as not done. Run the same erase again and it resumes that plan, or list the unfinished plans and resume one by id.
+
+## A plan you can resume
+
+The high level methods above run three steps. You can also call the steps yourself. A later service can sit on the same three calls.
+
+```csharp
+var plan = await tracker.PlanErasureAsync(
+    new ErasureRequest("tenant-1", ErasureTargetKind.Document, "ticket 4711", "support-agent",
+        Document: new DocumentId("handbook")));
+
+// stop here and the plan is stored. Nothing has been deleted yet.
+var pending = await tracker.ListIncompleteErasuresAsync("tenant-1");
+
+await tracker.ResumeErasureAsync("tenant-1", plan.Id, sink);
+var done = await tracker.ConfirmErasureAsync("tenant-1", plan.Id);
+```
+
+1. **Plan.** Rechunk writes a plan: the scope, the target, the chunk ids and documents frozen at that moment, who asked, the reason, and the time. It does not delete yet. While the plan is unfinished, a revision that would put one of those chunks, documents or the subject back is refused, so a concurrent ingest cannot quietly restore what the plan is erasing. A second plan for the same target, while the first is unfinished, is the first plan.
+2. **Resume.** Vectors and the rows in Rechunk's stores are deleted in batches (`Revisions.ErasureBatchSize`, or `BatchSize` on the request). After each batch the plan records the chunk ids that are done. If the vector store throws, or the process stops, the plan stays. Resume the same plan id and it continues with the chunks that are left. It does not delete a chunk the plan already recorded as done.
+3. **Confirm.** When every planned delete has succeeded, the plan is marked finished, the audit event is written, and, when the scope has a key, the HMAC-SHA256 receipt is signed. The receipt has counts and chunk ids, and no chunk text and no subject value. Resuming or confirming a finished plan returns that same receipt and does not delete again.
+
+`EraseAsync`, `EraseChunksAsync`, `EraseTextAsync`, `EraseFindingsAsync` and `EraseSubjectAsync` plan, resume and confirm in that order. A failed `EraseAsync` still writes the incomplete audit receipt, and calling it again resumes the stored plan.
+
+The plan is stored with the other state for that scope: in memory, in the SQLite file, in Redis, or in SQL Server. An existing database gains the plan tables the next time it is opened. The tables are also in [sqlserver-schema.sql](sqlserver-schema.sql).
 
 ## What erasure does not do
 

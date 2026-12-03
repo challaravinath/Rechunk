@@ -114,6 +114,7 @@ public class StoreRegistrationTests
             Assert.IsType<SqlServerAuditLog>(both.GetRequiredService<IAuditLog>());
             Assert.IsType<SqlServerAuditOutbox>(both.GetRequiredService<IAuditOutbox>());
             Assert.IsType<SqlServerWrappedKeyStore>(both.GetRequiredService<IWrappedKeyStore>());
+            Assert.IsType<SqlServerErasurePlanStore>(both.GetRequiredService<IErasurePlanStore>());
         }
 
         using (var fingerprints = Services(b => b.AddSqlServerFingerprints(options)).BuildServiceProvider())
@@ -182,5 +183,6 @@ public class StoreRegistrationTests
 
         Assert.Contains(services, d => d.ServiceType == typeof(IFingerprintStore));
         Assert.Contains(services, d => d.ServiceType == typeof(IDeadLetterStore));
+        Assert.Contains(services, d => d.ServiceType == typeof(IErasurePlanStore));
     }
 }

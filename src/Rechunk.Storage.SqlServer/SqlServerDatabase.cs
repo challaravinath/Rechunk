@@ -202,6 +202,9 @@ internal sealed class SqlNames
         AuditFinding = schema + ".[audit_finding]";
         AuditOutbox = schema + ".[audit_outbox]";
         DeadLetter = schema + ".[dead_letter]";
+        ErasurePlan = schema + ".[erasure_plan]";
+        ErasureChunk = schema + ".[erasure_chunk]";
+        ErasureDoc = schema + ".[erasure_doc]";
     }
 
     public string Exact { get; }
@@ -231,4 +234,10 @@ internal sealed class SqlNames
     public string AuditOutbox { get; }
 
     public string DeadLetter { get; }
+
+    public string ErasurePlan { get; }
+
+    public string ErasureChunk { get; }
+
+    public string ErasureDoc { get; }
 }

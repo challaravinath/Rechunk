@@ -40,6 +40,7 @@ public static class ServiceCollectionExtensions
         });
         services.TryAddSingleton<IDeadLetterStore, InMemoryDeadLetterStore>();
         services.TryAddSingleton<ISubjectIndex, InMemorySubjectIndex>();
+        services.TryAddSingleton<IErasurePlanStore, InMemoryErasurePlanStore>();
         services.TryAddSingleton(sp =>
         {
             // A fingerprint store that is registered (by a storage package) takes over all three indexes.
@@ -57,7 +58,8 @@ public static class ServiceCollectionExtensions
                 store,
                 subjects: sp.GetService<ISubjectIndex>(),
                 revisions: sp.GetService<IRevisionStore>(),
-                audit: sp.GetService<AuditWriter>());
+                audit: sp.GetService<AuditWriter>(),
+                plans: sp.GetService<IErasurePlanStore>());
         });
         services.TryAddSingleton<IRevisionStore, InMemoryRevisionStore>();
         services.TryAddSingleton<IAuditLog>(sp => new InMemoryAuditLog(sp.GetRequiredService<RechunkOptions>().Audit.InMemoryLimit));
@@ -75,7 +77,8 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IAuditLog>(),
             sp.GetService<ILogger<RevisionTracker>>() ?? NullLogger<RevisionTracker>.Instance,
             sp.GetService<TimeProvider>(),
-            sp.GetRequiredService<AuditWriter>()));
+            sp.GetRequiredService<AuditWriter>(),
+            sp.GetService<IErasurePlanStore>()));
         services.TryAddSingleton(sp => new ChunkIngestor(
             sp.GetRequiredService<RechunkPipeline>(),
             sp.GetRequiredService<IChunkEmbedder>(),

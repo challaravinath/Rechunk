@@ -109,6 +109,7 @@ public abstract partial class RevisionTrackerContract : IDisposable
                 o.Failures.RetryDelay = options.Failures.RetryDelay;
                 o.Revisions.ConflictDelay = options.Revisions.ConflictDelay;
                 o.Revisions.MaxConflictRetries = options.Revisions.MaxConflictRetries;
+                o.Revisions.ErasureBatchSize = options.Revisions.ErasureBatchSize;
                 o.Revisions.RetireLease = options.Revisions.RetireLease;
                 o.Pii.Enabled = piiOptions.Enabled;
                 o.Pii.DefaultPolicy = piiOptions.DefaultPolicy;
