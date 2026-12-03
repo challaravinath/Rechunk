@@ -27,6 +27,7 @@ internal sealed class SqliteDatabase
             hash_version INTEGER NOT NULL DEFAULT 1,
             key_version  INTEGER NOT NULL DEFAULT 0,
             text_id      TEXT    NOT NULL DEFAULT '',
+            lease_token  TEXT    NOT NULL DEFAULT '',
             PRIMARY KEY (scope, hash)
         ) WITHOUT ROWID;
 
@@ -202,6 +203,7 @@ internal sealed class SqliteDatabase
         AddColumn(connection, "rechunk_exact", "hash_version", "ALTER TABLE rechunk_exact ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1;");
         AddColumn(connection, "rechunk_exact", "key_version", "ALTER TABLE rechunk_exact ADD COLUMN key_version INTEGER NOT NULL DEFAULT 0;");
         AddColumn(connection, "rechunk_exact", "text_id", "ALTER TABLE rechunk_exact ADD COLUMN text_id TEXT NOT NULL DEFAULT '';");
+        AddColumn(connection, "rechunk_exact", "lease_token", "ALTER TABLE rechunk_exact ADD COLUMN lease_token TEXT NOT NULL DEFAULT '';");
         AddColumn(connection, "rechunk_scope_hash", "migrating", "ALTER TABLE rechunk_scope_hash ADD COLUMN migrating INTEGER NOT NULL DEFAULT 0;");
         AddColumn(connection, "rechunk_wrapped_key", "protector_id", "ALTER TABLE rechunk_wrapped_key ADD COLUMN protector_id TEXT;");
         AddColumn(connection, "rechunk_wrapped_key", "protector_version", "ALTER TABLE rechunk_wrapped_key ADD COLUMN protector_version TEXT;");

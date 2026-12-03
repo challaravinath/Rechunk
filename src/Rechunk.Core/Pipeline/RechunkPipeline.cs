@@ -378,20 +378,20 @@ public sealed partial class RechunkPipeline
                 batchIds.Add(id.Value);
                 if (embedded)
                 {
-                    claim = new ChunkClaim(scope, id, fingerprint.ExactHash, holder, fingerprint);
+                    claim = new ChunkClaim(scope, id, fingerprint.ExactHash, holder, fingerprint, LeaseToken: claimed.LeaseToken);
                     batchEmbedded.Add(id.Value);
                     AddToNearIndexes(id, scope, fingerprint, dryRunSimHash, dryRunMinHash);
                 }
                 else if (batchEmbedded.Contains(near!.Existing.Value))
                 {
                     // close to a chunk of this same batch that is not committed yet, so this one has to wait for it
-                    claim = new ChunkClaim(scope, id, fingerprint.ExactHash, holder, fingerprint, near.Existing);
+                    claim = new ChunkClaim(scope, id, fingerprint.ExactHash, holder, fingerprint, near.Existing, claimed.LeaseToken);
                 }
                 else
                 {
                     // not embedded, so nothing to wait for: the hash is final and points at the chunk that stands for it
                     await _store.CommitAsync(
-                        new CommitRequest(scope, id, fingerprint.ExactHash, holder, near!.Existing), ct).ConfigureAwait(false);
+                        new CommitRequest(scope, id, fingerprint.ExactHash, holder, near!.Existing) { LeaseToken = claimed.LeaseToken }, ct).ConfigureAwait(false);
                 }
             }
             else

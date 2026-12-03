@@ -100,6 +100,11 @@ public sealed class RechunkOptions
             throw new ArgumentOutOfRangeException(nameof(Store), "LeaseDuration has to be above zero.");
         }
 
+        if (Store.LeaseRenewInterval is { } renewEvery && (renewEvery <= TimeSpan.Zero || renewEvery >= Store.LeaseDuration))
+        {
+            throw new ArgumentOutOfRangeException(nameof(Store), "LeaseRenewInterval has to be above zero and shorter than LeaseDuration.");
+        }
+
         if (Failures.MaxAttempts < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(Failures), "MaxAttempts has to be at least 1.");
@@ -208,9 +213,34 @@ public sealed class SharedStoreOptions
     /// <summary>
     /// How long a claimed chunk stays reserved. Make it longer than the slowest embedding plus vector write you
     /// expect, and much longer than the clock difference between your workers. If a worker dies, other workers can
-    /// take the chunk over once this has passed.
+    /// take the chunk over once this has passed. The ingestor renews the lease while embedding is running.
     /// </summary>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// When null, the ingestor renews claims while an embedding call is running. Set false when a test or
+    /// another caller renews them itself.
+    /// </summary>
+    public bool? AutoRenewLeases { get; set; }
+
+    /// <summary>How often those claims are renewed. Null means one third of LeaseDuration.</summary>
+    public TimeSpan? LeaseRenewInterval { get; set; }
+
+    internal bool RenewsLeases => AutoRenewLeases ?? true;
+
+    internal TimeSpan RenewEvery
+    {
+        get
+        {
+            if (LeaseRenewInterval is { } interval)
+            {
+                return interval;
+            }
+
+            var ticks = LeaseDuration.Ticks / 3;
+            return TimeSpan.FromTicks(ticks > 0 ? ticks : 1);
+        }
+    }
 }
 
 public sealed class FailureOptions

@@ -240,7 +240,8 @@ public sealed class ChunkIngestor
         {
             if (todo.Count > 0)
             {
-                var written = await WriteAsync(request, scope, todo, deadLetters, ct).ConfigureAwait(false);
+                var written = await WithLeaseRenewalAsync(
+                    report.Claims, token => WriteAsync(request, scope, todo, deadLetters, token), ct).ConfigureAwait(false);
                 foreach (var decision in written)
                 {
                     var status = await CommitAsync(request, scope, decision, deadLetters, ct).ConfigureAwait(false);
@@ -689,6 +690,101 @@ public sealed class ChunkIngestor
         new(
             decision.Id, request.Document, request.Revision, decision.Input.Text, vector, _embedder.ModelId,
             request.Scope ?? _options.DefaultScope, decision.Language);
+
+    // Keeps every claim in the batch alive while embedding runs. Stops when the call returns, fails, or is cancelled.
+    // A renewal that comes back false means the lease was lost, so later commit and release still carry the old token
+    // and leave a newer worker's row alone.
+    private async ValueTask<T> WithLeaseRenewalAsync<T>(
+        IEnumerable<ChunkClaim> claims, Func<CancellationToken, ValueTask<T>> work, CancellationToken ct)
+    {
+        if (!_options.Store.RenewsLeases || _pipeline.Store is not { } store)
+        {
+            return await work(ct).ConfigureAwait(false);
+        }
+
+        var held = new List<ChunkClaim>();
+        foreach (var claim in claims)
+        {
+            if (!string.IsNullOrEmpty(claim.LeaseToken))
+            {
+                held.Add(claim);
+            }
+        }
+
+        if (held.Count == 0)
+        {
+            return await work(ct).ConfigureAwait(false);
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var heartbeat = RenewLoopAsync(store, held, _options.Store.LeaseDuration, _options.Store.RenewEvery, linked.Token);
+        try
+        {
+            return await work(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            linked.Cancel();
+            try
+            {
+                await heartbeat.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // the loop stops when the embedding call does
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Lease renewal stopped: {Error}", ex.GetType().Name);
+            }
+        }
+    }
+
+    private async Task RenewLoopAsync(
+        IFingerprintStore store, IReadOnlyList<ChunkClaim> claims, TimeSpan lease, TimeSpan interval, CancellationToken ct)
+    {
+        var lost = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(interval, _time, ct).ConfigureAwait(false);
+                foreach (var claim in claims)
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    if (string.IsNullOrEmpty(claim.LeaseToken) || lost.Contains(claim.Id.Value))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var renewed = await store.TryRenewLeaseAsync(claim.ToRenew(lease), ct).ConfigureAwait(false);
+                        if (!renewed && lost.Add(claim.Id.Value))
+                        {
+                            _logger.LogWarning(
+                                "The lease for chunk {Chunk} was not renewed. This worker will not commit or release over a newer claim.",
+                                Short(claim.Id.Value));
+                        }
+                    }
+                    catch (Exception ex) when (!IsCancelled(ex, ct))
+                    {
+                        _logger.LogWarning(
+                            "Could not renew the lease for chunk {Chunk}: {Error}",
+                            Short(claim.Id.Value), ex.GetType().Name);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // the embedding call finished or the caller cancelled
+        }
+    }
 
     private async ValueTask Pause(int attempt, CancellationToken ct)
     {

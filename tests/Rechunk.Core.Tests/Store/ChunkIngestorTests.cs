@@ -405,5 +405,7 @@ public class ChunkIngestorTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new RechunkOptions { Failures = { RetryDelay = TimeSpan.FromSeconds(-1) } }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new RechunkOptions { Failures = { RetryBackoff = 0.5 } }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new RechunkOptions { Store = { LeaseDuration = TimeSpan.Zero } }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RechunkOptions { Store = { LeaseRenewInterval = TimeSpan.Zero } }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RechunkOptions { Store = { LeaseDuration = TimeSpan.FromSeconds(5), LeaseRenewInterval = TimeSpan.FromSeconds(5) } }.Validate());
     }
 }

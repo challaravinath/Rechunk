@@ -31,6 +31,7 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         request.CheckVersions();
         var until = now + request.Lease;
         var hash = request.ExactHash.ToArray();
+        var freshToken = LeaseTokens.New();
 
         return new ValueTask<ClaimResult>(_db.InTransactionAsync(async (connection, transaction, token) =>
         {
@@ -40,8 +41,8 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
             {
                 try
                 {
-                    await WriteExactAsync(connection, transaction, true, request.Scope, hash, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, token).ConfigureAwait(false);
-                    return new ClaimResult(ClaimStatus.Claimed, request.Id, until);
+                    await WriteExactAsync(connection, transaction, true, request.Scope, hash, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, freshToken, token).ConfigureAwait(false);
+                    return new ClaimResult(ClaimStatus.Claimed, request.Id, until, freshToken);
                 }
                 catch (SqlException ex) when (SqlServerDatabase.IsDuplicateKey(ex))
                 {
@@ -66,14 +67,15 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
 
             if (current.Holder == request.Holder && current.Chunk == request.Id.Value)
             {
-                await WriteExactAsync(connection, transaction, false, request.Scope, hash, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, token).ConfigureAwait(false);
-                return new ClaimResult(ClaimStatus.Renewed, request.Id, until);
+                var kept = string.IsNullOrEmpty(current.LeaseToken) ? freshToken : current.LeaseToken;
+                await WriteExactAsync(connection, transaction, false, request.Scope, hash, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, kept, token).ConfigureAwait(false);
+                return new ClaimResult(ClaimStatus.Renewed, request.Id, until, kept);
             }
 
             if (current.LeaseUntil <= now.UtcTicks)
             {
-                await WriteExactAsync(connection, transaction, false, request.Scope, hash, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, token).ConfigureAwait(false);
-                return new ClaimResult(ClaimStatus.TakenOver, request.Id, until);
+                await WriteExactAsync(connection, transaction, false, request.Scope, hash, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, freshToken, token).ConfigureAwait(false);
+                return new ClaimResult(ClaimStatus.TakenOver, request.Id, until, freshToken);
             }
 
             return new ClaimResult(ClaimStatus.InFlight, new ChunkId(current.Chunk), new DateTimeOffset(current.LeaseUntil, TimeSpan.Zero));
@@ -101,13 +103,38 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
                 return current.Chunk == owner ? CommitStatus.AlreadyCommitted : CommitStatus.NotHeld;
             }
 
-            if (current.Holder == request.Holder && current.Chunk == request.Id.Value)
+            if (current.Holder == request.Holder && current.Chunk == request.Id.Value && LeaseTokens.Matches(current.LeaseToken, request.LeaseToken))
             {
-                await WriteExactAsync(connection, transaction, false, request.Scope, hash, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId, token).ConfigureAwait(false);
+                await WriteExactAsync(connection, transaction, false, request.Scope, hash, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId, string.Empty, token).ConfigureAwait(false);
                 return CommitStatus.Committed;
             }
 
             return CommitStatus.NotHeld;
+        }, ct));
+    }
+
+    public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(request.LeaseToken) || request.Lease <= TimeSpan.Zero)
+        {
+            return new ValueTask<bool>(false);
+        }
+
+        var until = now + request.Lease;
+        var hash = request.ExactHash.ToArray();
+        return new ValueTask<bool>(_db.InTransactionAsync(async (connection, transaction, token) =>
+        {
+            await using var command = SqlServerDatabase.Command(connection, transaction,
+                "UPDATE " + _db.Names.Exact + " SET lease_until = @lease WHERE scope = @scope AND hash = @hash AND committed = 0 AND holder = @holder AND chunk = @chunk AND lease_token = @token");
+            command.Parameters.AddWithValue("@lease", until.UtcTicks);
+            command.Parameters.AddWithValue("@scope", request.Scope);
+            command.Parameters.AddWithValue("@hash", hash);
+            command.Parameters.AddWithValue("@holder", request.Holder);
+            command.Parameters.AddWithValue("@chunk", request.Id.Value);
+            command.Parameters.AddWithValue("@token", request.LeaseToken);
+            return await command.ExecuteNonQueryAsync(token).ConfigureAwait(false) > 0;
         }, ct));
     }
 
@@ -118,11 +145,12 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         return await _db.InTransactionAsync(async (connection, transaction, token) =>
         {
             await using var command = SqlServerDatabase.Command(connection, transaction,
-                "DELETE FROM " + _db.Names.Exact + " WHERE scope = @scope AND hash = @hash AND committed = 0 AND holder = @holder AND chunk = @chunk");
+                "DELETE FROM " + _db.Names.Exact + " WHERE scope = @scope AND hash = @hash AND committed = 0 AND holder = @holder AND chunk = @chunk AND (@token = N'' OR lease_token = @token)");
             command.Parameters.AddWithValue("@scope", request.Scope);
             command.Parameters.AddWithValue("@hash", request.ExactHash.ToArray());
             command.Parameters.AddWithValue("@holder", request.Holder);
             command.Parameters.AddWithValue("@chunk", request.Id.Value);
+            command.Parameters.AddWithValue("@token", request.LeaseToken ?? string.Empty);
             return await command.ExecuteNonQueryAsync(token).ConfigureAwait(false) > 0;
         }, ct).ConfigureAwait(false);
     }
@@ -356,7 +384,7 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
     private async Task<ExactRow?> ReadExactAsync(SqlConnection connection, SqlTransaction transaction, string scope, byte[] hash, CancellationToken ct)
     {
         await using var command = SqlServerDatabase.Command(connection, transaction,
-            "SELECT chunk, committed, holder, lease_until, hash_version, key_version, text_id FROM " + _db.Names.Exact +
+            "SELECT chunk, committed, holder, lease_until, hash_version, key_version, text_id, lease_token FROM " + _db.Names.Exact +
             " WITH (UPDLOCK, HOLDLOCK) WHERE scope = @scope AND hash = @hash");
         command.Parameters.AddWithValue("@scope", scope);
         command.Parameters.AddWithValue("@hash", hash);
@@ -373,16 +401,17 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
             reader.GetInt64(3),
             reader.GetInt32(4),
             reader.GetInt32(5),
-            reader.IsDBNull(6) ? string.Empty : reader.GetString(6));
+            reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
+            reader.IsDBNull(7) ? string.Empty : reader.GetString(7));
     }
 
     private async Task WriteExactAsync(
         SqlConnection connection, SqlTransaction transaction, bool insert, string scope, byte[] hash, string chunk, bool committed,
-        string holder, DateTimeOffset until, int hashVersion, int keyVersion, string textId, CancellationToken ct)
+        string holder, DateTimeOffset until, int hashVersion, int keyVersion, string textId, string leaseToken, CancellationToken ct)
     {
         var sql = insert
-            ? "INSERT INTO " + _db.Names.Exact + " (scope, hash, chunk, committed, holder, lease_until, hash_version, key_version, text_id) VALUES (@scope, @hash, @chunk, @committed, @holder, @lease, @hashVersion, @keyVersion, @text)"
-            : "UPDATE " + _db.Names.Exact + " SET chunk = @chunk, committed = @committed, holder = @holder, lease_until = @lease, text_id = @text WHERE scope = @scope AND hash = @hash";
+            ? "INSERT INTO " + _db.Names.Exact + " (scope, hash, chunk, committed, holder, lease_until, hash_version, key_version, text_id, lease_token) VALUES (@scope, @hash, @chunk, @committed, @holder, @lease, @hashVersion, @keyVersion, @text, @token)"
+            : "UPDATE " + _db.Names.Exact + " SET chunk = @chunk, committed = @committed, holder = @holder, lease_until = @lease, text_id = @text, lease_token = @token WHERE scope = @scope AND hash = @hash";
         await using var command = SqlServerDatabase.Command(connection, transaction, sql);
         command.Parameters.AddWithValue("@scope", scope);
         command.Parameters.AddWithValue("@hash", hash);
@@ -393,6 +422,7 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         command.Parameters.AddWithValue("@hashVersion", hashVersion);
         command.Parameters.AddWithValue("@keyVersion", keyVersion);
         command.Parameters.AddWithValue("@text", textId);
+        command.Parameters.AddWithValue("@token", leaseToken);
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
@@ -407,7 +437,7 @@ public sealed class SqlServerFingerprintBackend : IFingerprintBackend
         return JsonSerializer.Serialize(rows);
     }
 
-    private readonly record struct ExactRow(string Chunk, bool Committed, string Holder, long LeaseUntil, int HashVersion, int KeyVersion, string TextId);
+    private readonly record struct ExactRow(string Chunk, bool Committed, string Holder, long LeaseUntil, int HashVersion, int KeyVersion, string TextId, string LeaseToken);
 
     private readonly record struct BandJson(int b, long k);
 }

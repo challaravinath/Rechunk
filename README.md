@@ -6,12 +6,49 @@ Rechunk is a .NET library that sits between your chunker and your embedder and d
 
 ## Why Rechunk
 
-Chunkers split text. Vector stores store vectors. Neither checks a chunk before you pay to embed it, so most pipelines embed every chunk on every ingest, keep near copies as separate vectors, have no safe shared state for stateless workers, and leave PII, audit and erasure to the team.
+Chunkers split text. Vector stores store vectors. Almost nobody owns the moment in between, when text becomes a vector.
 
-- A later ingest embeds only chunks whose text changed. A paragraph that moved keeps its vector. Chunks that no document still uses are deleted.
-- SHA-256 drops exact repeats. SimHash and MinHash, off until you enable them, drop boilerplate and small edits before the embedder.
-- SQLite or Redis holds the fingerprints for every worker. A chunk is claimed, then committed only after the vector write. A lease covers a dead worker. A chunk that keeps failing is a dead letter and can be replayed.
-- PII is scanned before fingerprinting and can be flagged, masked or blocked. The audit log records the decision and never the text or the secret. Erasure removes the vectors and the fingerprints and leaves a receipt of counts.
+That is where three things quietly break in production: you pay to embed unchanged text over and over, updated documents leave old chunks behind so your AI quotes stale facts, and regulated customer data enters the index with no audit trail and no way to prove it came out.
+
+Rechunk stitches into your existing RAG pipeline so teams can:
+
+- **Cut embedding spend and index bloat:** SHA-256 drops exact repeats, and opt-in SimHash and MinHash drop boilerplate and minor edits before they ever reach your embedder.
+- **Keep answers current as documents change:** Revision tracking embeds only what changed, keeps vectors for moved paragraphs, and returns exact orphan chunk IDs to delete from your vector store.
+- **Scale stateless workers without duplicate writes:** SQLite, Redis, SQL Server, or Azure SQL holds shared state across workers. Chunks are claimed under a lease (with automatic renewal while embedding runs), committed only after the vector write succeeds, and routed to a replayable dead-letter queue on repeated failure.
+- **Unblock security and compliance reviews:** Pre-embed rules flag, mask, or block sensitive fields (with a hook for external detectors). Every decision is logged without raw text, scope keys wrap tenant data locally or in Azure Key Vault, and subject access reports and erasure return an HMAC-SHA256 signed receipt.
+
+Keep your own chunker, embedder, vector store, and database. Stitch Rechunk into the middle:
+
+```text
+  YOUR WORKERS (1..N)          RECHUNK (governed write path)          YOUR AI STACK
+  ===================   +------------------------------------------+  =============
+                        |                                          |
+  Document -> Chunker ->| 1. PII Policy --(block)-> Audit (no leak)|
+                        |      | (pass / masked)                   |
+                        |      v                                   |
+                        | 2. Dedup & Claim --(dup)-> Skip (save $) |
+                        |      | (new: claim lease + token)        |
+                        |      +---(auto-renew while running)----->|--> Embedder
+                        |      | (repeat fail -> DLQ -> replay)    |       |
+                        |      |<---------(write confirmed)--------|<-- Vector Store
+                        |      v                                   |       ^
+                        | 3. Commit & Track                        |       |
+                        |   +-> Revisions ---(orphan chunk IDs)--->|-------+ (no stale)
+                        |   +-> Subject Index (keyed per tenant)   |       |
+                        |   +-> Audit Log (decisions, no raw text) |       |
+                        |                                          |       |
+  Subject ID ---------->| 4. Access & Erasure                      |       |
+   (DSAR / delete)      |   +-> Access Report (what we hold)       |       |
+                        |   +-> Erase Subject ---(chunk IDs)------>|-------+ (0% left)
+                        |   +-> Signed Receipt (HMAC audit proof)  |
+                        +--------------------+---------------------+
+                                             |
+                        +--------------------v---------------------+
+                        | YOUR INFRASTRUCTURE                      |
+                        | State: Memory | SQLite | Redis | SQL     |
+                        | Keys:  Local | Azure Key Vault (scoped)  |
+                        +------------------------------------------+
+```
 
 How a chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.md).
 

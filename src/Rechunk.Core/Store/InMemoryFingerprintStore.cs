@@ -52,9 +52,10 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
             EnsureScope(request.Scope, request.HashVersion, request.KeyVersion);
             if (!_rows.TryGetValue(key, out var row))
             {
-                _rows[key] = new Row(request.Id, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value);
+                var token = LeaseTokens.New();
+                _rows[key] = new Row(request.Id, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, token);
                 _textIds[(request.Scope, request.Id.Value)] = hashHex;
-                return ValueTask.FromResult(new ClaimResult(ClaimStatus.Claimed, request.Id, until));
+                return ValueTask.FromResult(new ClaimResult(ClaimStatus.Claimed, request.Id, until, token));
             }
 
             if (row.HashVersion != request.HashVersion || row.KeyVersion != request.KeyVersion)
@@ -69,8 +70,9 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
 
             if (row.Holder == request.Holder && row.Chunk == request.Id)
             {
-                _rows[key] = row with { LeaseUntil = until };
-                return ValueTask.FromResult(new ClaimResult(ClaimStatus.Renewed, request.Id, until));
+                var token = string.IsNullOrEmpty(row.LeaseToken) ? LeaseTokens.New() : row.LeaseToken;
+                _rows[key] = row with { LeaseUntil = until, LeaseToken = token };
+                return ValueTask.FromResult(new ClaimResult(ClaimStatus.Renewed, request.Id, until, token));
             }
 
             if (row.LeaseUntil <= now)
@@ -80,9 +82,10 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
                     _textIds.Remove((request.Scope, row.TextId));
                 }
 
-                _rows[key] = new Row(request.Id, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value);
+                var token = LeaseTokens.New();
+                _rows[key] = new Row(request.Id, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, token);
                 _textIds[(request.Scope, request.Id.Value)] = hashHex;
-                return ValueTask.FromResult(new ClaimResult(ClaimStatus.TakenOver, request.Id, until));
+                return ValueTask.FromResult(new ClaimResult(ClaimStatus.TakenOver, request.Id, until, token));
             }
 
             return ValueTask.FromResult(new ClaimResult(ClaimStatus.InFlight, row.Chunk, row.LeaseUntil));
@@ -117,9 +120,9 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
                     status = CommitStatus.NotHeld;
                 }
             }
-            else if (row.Holder == request.Holder && row.Chunk == request.Id)
+            else if (row.Holder == request.Holder && row.Chunk == request.Id && LeaseTokens.Matches(row.LeaseToken, request.LeaseToken))
             {
-                _rows[key] = row with { Chunk = owner, Committed = true, Holder = string.Empty, LeaseUntil = default };
+                _rows[key] = row with { Chunk = owner, Committed = true, Holder = string.Empty, LeaseUntil = default, LeaseToken = string.Empty };
                 RememberOwned(request.Scope, owner.Value, key.Item2);
                 status = CommitStatus.Committed;
             }
@@ -147,6 +150,34 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
         return status;
     }
 
+    public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(request.LeaseToken) || request.Lease <= TimeSpan.Zero)
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        var until = _time.GetUtcNow() + request.Lease;
+        var key = Key(request.Scope, request.ExactHash);
+        lock (_gate)
+        {
+            ThrowIfMigrating(request.Scope);
+            if (!_rows.TryGetValue(key, out var row)
+                || row.Committed
+                || row.Holder != request.Holder
+                || row.Chunk != request.Id
+                || !string.Equals(row.LeaseToken, request.LeaseToken, StringComparison.Ordinal))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            _rows[key] = row with { LeaseUntil = until };
+            return ValueTask.FromResult(true);
+        }
+    }
+
     public ValueTask<bool> ReleaseAsync(ReleaseRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -159,7 +190,8 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
             if (_rows.TryGetValue(key, out var row)
                 && !row.Committed
                 && row.Holder == request.Holder
-                && row.Chunk == request.Id)
+                && row.Chunk == request.Id
+                && LeaseTokens.Matches(row.LeaseToken, request.LeaseToken))
             {
                 _rows.Remove(key);
                 _textIds.Remove((request.Scope, row.TextId));
@@ -355,5 +387,5 @@ public sealed partial class InMemoryFingerprintStore : IFingerprintStore, IMigra
     private static (string Scope, string Hash) Key(string scope, ReadOnlyMemory<byte> hash) =>
         (scope, Convert.ToHexString(hash.Span));
 
-    private sealed record Row(ChunkId Chunk, bool Committed, string Holder, DateTimeOffset LeaseUntil, int HashVersion, int KeyVersion, string TextId);
+    private sealed record Row(ChunkId Chunk, bool Committed, string Holder, DateTimeOffset LeaseUntil, int HashVersion, int KeyVersion, string TextId, string LeaseToken);
 }

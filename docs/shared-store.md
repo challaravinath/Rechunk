@@ -10,7 +10,7 @@ The shared store fixes both. It is one place for the exact hashes, the SimHash b
 
 ## The lifecycle
 
-1. **Claim.** The pipeline asks the store for the chunk's hash. The store records it as pending, with a lease, and says who owns it. This is atomic, so if 64 workers claim the same hash at once exactly one of them wins.
+1. **Claim.** The pipeline asks the store for the chunk's hash. The store records it as pending, with a lease and a lease token, and says who owns it. This is atomic, so if 64 workers claim the same hash at once exactly one of them wins. Pass that token to renew, commit and release.
 2. **Write.** The winner embeds the chunk and writes the vector.
 3. **Commit.** After the vector write worked, the winner commits the claim. Now the hash is final and the chunk is in the near duplicate indexes.
 4. **Release.** If the work failed, the winner releases the claim. The pending row goes away and the next attempt can take it.
@@ -131,7 +131,7 @@ In memory, SQLite and Redis get the same test suite (`FingerprintStoreContract`,
 
 ### SQLite
 
-Tables are created on first use: `rechunk_exact`, `rechunk_band_entry`, `rechunk_band_key` and `rechunk_dead_letter`, plus `rechunk_doc`, `rechunk_doc_chunk`, `rechunk_ref` and `rechunk_alias` for revisions (see [revisions.md](revisions.md)). A database made by an older version gets the new `language` column on its dead letters when it is opened. `SqliteFingerprintBackend.SchemaSql` has the statements if you prefer your own migrations. The database is put in WAL mode.
+Tables are created on first use: `rechunk_exact`, `rechunk_band_entry`, `rechunk_band_key` and `rechunk_dead_letter`, plus `rechunk_doc`, `rechunk_doc_chunk`, `rechunk_ref` and `rechunk_alias` for revisions (see [revisions.md](revisions.md)). A database made by an older version gets the new `language` column on its dead letters, and a `lease_token` column on `rechunk_exact`, when it is opened. `SqliteFingerprintBackend.SchemaSql` has the statements if you prefer your own migrations. The database is put in WAL mode.
 
 SQLite lets one writer at a time in, so many workers on one file wait for each other (the connection default is a 30 second busy timeout). That is fine for one machine and a modest rate. Use a file, not `:memory:`, because every call opens its own connection.
 
@@ -143,7 +143,7 @@ Lease times are stored as unix milliseconds. Dead letters are sorted sets scored
 
 ## SQL Server
 
-`Rechunk.Storage.SqlServer` keeps fingerprints, revisions, the audit log, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. The first call creates the tables in the `rechunk` schema. Set `CreateTables` to false and run [sqlserver-schema.sql](sqlserver-schema.sql) when a DBA owns the database.
+`Rechunk.Storage.SqlServer` keeps fingerprints, revisions, the audit log, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. The first call creates the tables in the `rechunk` schema. Set `CreateTables` to false and run [sqlserver-schema.sql](sqlserver-schema.sql) when a DBA owns the database. An exact table from an older version gains `lease_token` when that script runs.
 
 A claim locks the exact hash row with `UPDLOCK` and `HOLDLOCK`. A revision commit takes an exclusive application lock on the document, then locks the chunk rows it changes in name order. Subject link and unlink take an exclusive application lock on that chunk. An audit append and a dead letter write lock the one row they change, so two writers of different ids do not block on a range over the whole table.
 
@@ -152,7 +152,7 @@ The stores do not reference each other. `AddRechunkSqlServer` registers all six,
 ## Limits and things to know
 
 - **Clocks.** Leases use the clock of the worker that claims or checks them. Keep the lease much longer than the difference between your workers' clocks. Five minutes is a safe default for NTP synced machines.
-- **The lease does not renew itself.** If one message can take longer than `Store.LeaseDuration` to embed and write, raise it. A worker whose lease ran out can still commit if nobody took the hash over, and gets `NotHeld` (counted in `IngestResult.LostClaims`) if somebody did. Writing the same vector twice is harmless because ids come from the text and the upsert replaces.
+- **Renewal.** While `ChunkIngestor` is embedding, it renews each claim it holds. The gap is one third of the lease unless you set `Store.LeaseRenewInterval`. Set `Store.AutoRenewLeases` to false to leave that to the caller. `TryRenewLeaseAsync` extends the lease only when the lease token still matches. Commit and release do the same when you pass the token, so a worker that lost the lease cannot clear a newer claim. If you leave the token out, the store still matches on holder and chunk. A worker whose lease ran out can still commit if nobody took the hash over, and gets `NotHeld` (counted in `IngestResult.LostClaims`) if somebody did. Writing the same vector twice is harmless because ids come from the text and the upsert replaces.
 - **A vector can exist without a commit.** If the vector is written and the commit then fails for good, the chunk is dead lettered and its claim is released. The vector stays. Replay writes the same id again and commits it.
 - **Cross worker near duplicate races** are described above. The exact stage has no such gap.
 - **Dry run** with a shared store claims nothing and writes nothing, same as before.

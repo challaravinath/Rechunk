@@ -4,6 +4,9 @@ All notable changes to Rechunk are listed here.
 
 ## Unreleased
 
+### Lease renewal
+A claim now carries a lease token. `TryRenewLeaseAsync` extends that claim only when the token still matches. Commit and release do the same when a token is passed, so a worker that lost the lease cannot clear a newer one. SQLite and SQL Server add a `lease_token` column to an existing exact table. The ingestor renews claims while embedding, at one third of the lease, unless `Store.AutoRenewLeases` is set false.
+
 ## 0.4.0 - 2026-12-01
 
 ### SQL Server

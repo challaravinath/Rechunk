@@ -37,6 +37,15 @@ public abstract class FingerprintStoreContract : IDisposable
     private static CommitRequest Commit(ClaimRequest claim, ChunkId? alias = null) =>
         new(claim.Scope, claim.Id, claim.ExactHash, claim.Holder, alias);
 
+    private static CommitRequest CommitToken(ClaimRequest claim, string? token) =>
+        new(claim.Scope, claim.Id, claim.ExactHash, claim.Holder) { LeaseToken = token };
+
+    private static ReleaseRequest Release(ClaimRequest claim, string? token = null) =>
+        new(claim.Scope, claim.Id, claim.ExactHash, claim.Holder) { LeaseToken = token };
+
+    private static RenewLeaseRequest Renew(ClaimRequest claim, string token, int lease = 60) =>
+        new(claim.Scope, claim.Id, claim.ExactHash, claim.Holder, token, TimeSpan.FromSeconds(lease));
+
     // ---- claim and commit lifecycle ----
 
     [SkippableFact]
@@ -82,6 +91,8 @@ public abstract class FingerprintStoreContract : IDisposable
         Assert.Equal(ClaimStatus.Renewed, again.Status);
         Assert.True(again.Won);
         Assert.Equal(first.LeaseUntil!.Value.AddSeconds(30), again.LeaseUntil);
+        Assert.False(string.IsNullOrEmpty(first.LeaseToken));
+        Assert.Equal(first.LeaseToken, again.LeaseToken);
     }
 
     [SkippableFact]
@@ -187,6 +198,109 @@ public abstract class FingerprintStoreContract : IDisposable
         await store.CommitAsync(Commit(claim));
         Assert.False(await store.ReleaseAsync(new ReleaseRequest(Scope, claim.Id, claim.ExactHash, "w1")));
         Assert.Equal(claim.Id, await store.Exact.FindAsync(Scope, claim.ExactHash));
+    }
+
+    [SkippableFact]
+    public async Task Renewing_a_lease_extends_it_past_the_original_expiry_and_blocks_the_other_holder()
+    {
+        var store = Store();
+        var claim = Claim("a", "w1", lease: 60);
+        var first = await store.ClaimAsync(claim);
+        Assert.False(string.IsNullOrEmpty(first.LeaseToken));
+
+        Clock.Advance(TimeSpan.FromSeconds(50));
+        Assert.True(await store.TryRenewLeaseAsync(Renew(claim, first.LeaseToken!)));
+
+        // t=70 is past the original end at t=60, and inside the renewed end at t=110
+        Clock.Advance(TimeSpan.FromSeconds(20));
+        var blocked = await store.ClaimAsync(Claim("a", "w2"));
+
+        Assert.Equal(ClaimStatus.InFlight, blocked.Status);
+        Assert.Equal(first.LeaseUntil!.Value.AddSeconds(50), blocked.LeaseUntil);
+    }
+
+    [SkippableFact]
+    public async Task When_renewal_stops_the_other_holder_takes_over_with_a_new_token()
+    {
+        var store = Store();
+        var claim = Claim("a", "w1", lease: 60);
+        var first = await store.ClaimAsync(claim);
+        Clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.True(await store.TryRenewLeaseAsync(Renew(claim, first.LeaseToken!, 60)));
+
+        Clock.Advance(TimeSpan.FromSeconds(61));
+        var taken = await store.ClaimAsync(Claim("a", "w2", lease: 60));
+
+        Assert.Equal(ClaimStatus.TakenOver, taken.Status);
+        Assert.False(string.IsNullOrEmpty(taken.LeaseToken));
+        Assert.NotEqual(first.LeaseToken, taken.LeaseToken);
+    }
+
+    [SkippableFact]
+    public async Task A_stale_token_cannot_renew_commit_or_release()
+    {
+        var store = Store();
+        var a = Claim("a", "w1", lease: 60);
+        var first = await store.ClaimAsync(a);
+        Clock.Advance(TimeSpan.FromSeconds(61));
+        var b = Claim("a", "w2", lease: 60);
+        var taken = await store.ClaimAsync(b);
+        Assert.Equal(ClaimStatus.TakenOver, taken.Status);
+
+        Assert.False(await store.TryRenewLeaseAsync(Renew(a, first.LeaseToken!)));
+        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(CommitToken(a, first.LeaseToken)));
+        Assert.False(await store.ReleaseAsync(Release(a, first.LeaseToken)));
+        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(CommitToken(b, first.LeaseToken)));
+        Assert.False(await store.ReleaseAsync(Release(b, first.LeaseToken)));
+
+        var still = await store.ClaimAsync(Claim("a", "w3"));
+        Assert.Equal(ClaimStatus.InFlight, still.Status);
+        Assert.Equal(taken.LeaseUntil, still.LeaseUntil);
+
+        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(CommitToken(b, taken.LeaseToken)));
+        Assert.Equal(b.Id, await store.Exact.FindAsync(Scope, b.ExactHash));
+        Assert.False(await store.ReleaseAsync(Release(a, first.LeaseToken)));
+        Assert.Equal(b.Id, await store.Exact.FindAsync(Scope, b.ExactHash));
+    }
+
+    [SkippableFact]
+    public async Task A_wrong_token_cannot_commit_or_release_a_claim_the_holder_still_has()
+    {
+        var store = Store();
+        var claim = Claim("a", "w1");
+        var first = await store.ClaimAsync(claim);
+
+        Assert.False(await store.TryRenewLeaseAsync(Renew(claim, "not-the-token")));
+        Assert.Equal(CommitStatus.NotHeld, await store.CommitAsync(CommitToken(claim, "not-the-token")));
+        Assert.False(await store.ReleaseAsync(Release(claim, "not-the-token")));
+        Assert.Equal(ClaimStatus.InFlight, (await store.ClaimAsync(Claim("a", "w2"))).Status);
+
+        Assert.Equal(CommitStatus.Committed, await store.CommitAsync(CommitToken(claim, first.LeaseToken)));
+        Assert.False(await store.TryRenewLeaseAsync(Renew(claim, first.LeaseToken!)));
+    }
+
+    [SkippableFact]
+    public async Task A_released_claim_cannot_be_renewed()
+    {
+        var store = Store();
+        var claim = Claim("a", "w1");
+        var first = await store.ClaimAsync(claim);
+
+        Assert.True(await store.ReleaseAsync(Release(claim, first.LeaseToken)));
+        Assert.False(await store.TryRenewLeaseAsync(Renew(claim, first.LeaseToken!)));
+        Assert.Equal(ClaimStatus.Claimed, (await store.ClaimAsync(Claim("a", "w2"))).Status);
+    }
+
+    [SkippableFact]
+    public async Task A_lease_that_has_run_out_can_still_be_renewed_until_someone_else_takes_it()
+    {
+        var store = Store();
+        var claim = Claim("a", "w1", lease: 60);
+        var first = await store.ClaimAsync(claim);
+        Clock.Advance(TimeSpan.FromSeconds(90));
+
+        Assert.True(await store.TryRenewLeaseAsync(Renew(claim, first.LeaseToken!, 60)));
+        Assert.Equal(ClaimStatus.InFlight, (await store.ClaimAsync(Claim("a", "w2"))).Status);
     }
 
     [SkippableFact]
