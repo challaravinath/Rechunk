@@ -122,7 +122,7 @@ Console.WriteLine(report.ChunkCount);
 
 `EraseSubjectAsync` removes what a scope holds about one person. The value is normalized and keyed the same way the index and the access report key it. Every linked chunk is dropped from the exact index, the near indexes, and the subject index. Manifest entries that are those chunks, or that point at them, are dropped too, so a near copy does not keep the person in a document.
 
-The call returns one signed receipt. It has a receipt id, the scope, the keyed subject id, a UTC time, the counts, the erased chunk ids, the scope key version, and an HMAC-SHA256 over those fields. The label is `rechunk-erasure-receipt-v1`. The value, the chunk text, and the fingerprints are not in the receipt. `VerifyErasureReceiptAsync` checks the signature with the scope key. A changed count, time, subject id, scope, or chunk id does not verify.
+The call returns one signed receipt. It has a receipt id, the scope, the keyed subject id, a UTC time, the counts, the erased chunk ids, the scope key version, and an HMAC-SHA256 over those fields. The label is `rechunk-erasure-receipt-v1`. The value, the chunk text, and the fingerprints are not in the receipt. `VerifyErasureReceiptAsync` checks the signature with the key version written on the receipt. After `RotateAsync`, an older receipt still verifies, and a receipt signed with the new key verifies too. A changed count, time, subject id, scope, or chunk id does not verify.
 
 A subject that has no links is not an error. The receipt is signed and the counts are zero. Erasing the same subject again returns another signed receipt with zero counts. A scope with no key provider has no index and no key to sign with, so the result is not available and dedup is unchanged.
 
@@ -167,8 +167,9 @@ The in memory indexes are the default, and they are private to one process. For 
 2. **Write.** The winner embeds the chunk and upserts the vector.
 3. **Commit.** The hash is final and the near indexes learn the chunk. Commit is safe to call twice.
 4. **Release.** On failure the pending row is removed. The chunk is not left marked as seen.
+5. **Sweep.** If the worker dies after the vector write and before commit, the pending claim stays and the vector is an orphan. `SweepExpiredClaimsAsync` finds claims whose lease has ended, deletes those chunk ids from the vector store, and drops the claim only after that delete succeeds. A committed chunk is not touched.
 
-A holder that asks again for the same chunk gets the claim back (`Renewed`). If the lease ran out, another worker can take it over. A worker that lost the lease and tries to commit gets `NotHeld` when someone else owns it. If nobody took it, the original holder can still commit.
+A holder that asks again for the same chunk gets the claim back (`Renewed`). If the lease ran out, another worker can take it over. A worker that lost the lease and tries to commit gets `NotHeld` when someone else owns it. If nobody took it, the original holder can still commit. The ingestor renews the lease while embedding is running, unless `Store.AutoRenewLeases` is false.
 
 ```mermaid
 sequenceDiagram
@@ -188,7 +189,7 @@ sequenceDiagram
 
 `ChunkIngestor` runs that sequence with retries. After `Failures.MaxAttempts` (3) the chunk goes to the dead letter store: id, scope, document, position, the stage that failed, a short reason, the attempt count and the time. Chunk text is left out unless `Failures.StoreTextInDeadLetters` is on. `ReplayAsync` runs the matching records again. A record with no stored text needs a callback that loads it from your source.
 
-The lease does not renew itself. Set `Store.LeaseDuration` longer than the slowest embed plus the vector write. Five minutes is the default. Clocks are the workers' clocks, so keep the lease much longer than any skew.
+The ingestor renews a claim while embedding runs, at one third of the lease, unless `Store.AutoRenewLeases` is false. Set `Store.LeaseDuration` longer than the slowest embed plus the vector write. Five minutes is the default. Clocks are the workers' clocks, so keep the lease much longer than any skew. A worker that dies after the upsert and before commit leaves a pending claim. After the lease ends, `SweepExpiredClaimsAsync` deletes that vector and then drops the claim.
 
 Near stages only see committed chunks, so two near duplicates in flight can both be embedded. The commit keeps one and the other worker is told which chunk won. An exact repeat is claimed once, so only one worker embeds it.
 

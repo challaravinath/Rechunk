@@ -49,9 +49,7 @@ SQL Server and Azure SQL parity in `Rechunk.Storage.SqlServer`: fingerprints, re
 - Expired pending-claim sweep against the vector sink to close the crash window between vector upsert and commit, backed by a deterministic integration test.
 - Historical key-version lookup on IKeyProvider so rotated HMAC keys still verify older receipts.
 - Updated architecture diagram and an initial Guarantees table in the README distinguishing what is integration-tested in 0.5.0 from what moves to real-process chaos in 0.6.0.
-- Continues multi-targeting 
-et10.0 (primary) and 
-et8.0 for callers still transitioning off .NET 8.
+- Continues multi-targeting net10.0 (primary) and net8.0 for callers still transitioning off .NET 8.
 
 ### 0.5.1 Store batching and same-run benchmarks
 - Optional store batching (TryClaimBatchAsync, CommitBatchAsync, LookupBandsBatchAsync) for SQL Server, Redis, and SQLite.

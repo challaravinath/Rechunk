@@ -1,3 +1,4 @@
+using System.Text;
 using StackExchange.Redis;
 
 namespace Rechunk.Storage.Redis;
@@ -141,6 +142,25 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
           return 1
         end
         return 0
+        """;
+
+    // Drops a pending row only when it is still expired and still carries this token.
+    private const string RemoveExpiredScript = """
+        local row = redis.call('HMGET', KEYS[1], 'chunk', 'committed', 'holder', 'lease', 'text', 'token')
+        if not row[1] or row[2] == '1' then
+          return 0
+        end
+        if row[1] ~= ARGV[1] or row[3] ~= ARGV[2] or (row[6] or '') ~= ARGV[3] then
+          return 0
+        end
+        if tonumber(row[4]) > tonumber(ARGV[4]) then
+          return 0
+        end
+        if row[5] and row[5] ~= '' then
+          redis.call('HDEL', KEYS[2], row[5])
+        end
+        redis.call('DEL', KEYS[1])
+        return 1
         """;
 
     private const string ReleaseScript = """
@@ -522,6 +542,156 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         ct.ThrowIfCancellationRequested();
         var hex = await Db.HashGetAsync(_keys.TextIds(scope), textId.Value).ConfigureAwait(false);
         return hex.HasValue ? Convert.FromHexString((string)hex!) : null;
+    }
+
+    public async ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (take < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(take), "Take has to be at least 1.");
+        }
+
+        if (scope is not null && string.IsNullOrWhiteSpace(scope))
+        {
+            throw new ArgumentException("Scope cannot be empty.", nameof(scope));
+        }
+
+        var nowMs = now.ToUnixTimeMilliseconds();
+        var pattern = scope is null ? _keys.AnyExact : _keys.ExactPattern(scope);
+        var found = new List<ExpiredClaim>();
+        foreach (var endpoint in _redis.GetEndPoints())
+        {
+            var server = _redis.GetServer(endpoint);
+            if (!server.IsConnected || server.IsReplica)
+            {
+                continue;
+            }
+
+            await foreach (var key in server.KeysAsync(_database, pattern, pageSize: 250).WithCancellation(ct).ConfigureAwait(false))
+            {
+                if (!TryParseExact(key, scope, out var rowScope, out var hash))
+                {
+                    continue;
+                }
+
+                var fields = await Db.HashGetAsync(key, ["chunk", "committed", "holder", "lease", "token"]).ConfigureAwait(false);
+                if (!fields[0].HasValue || fields[1] == "1")
+                {
+                    continue;
+                }
+
+                if (!long.TryParse((string?)fields[3], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var leaseMs)
+                    || leaseMs > nowMs)
+                {
+                    continue;
+                }
+
+                found.Add(new ExpiredClaim(
+                    rowScope,
+                    new ChunkId((string)fields[0]!),
+                    hash,
+                    fields[2].HasValue ? (string)fields[2]! : string.Empty,
+                    fields[4].HasValue ? (string)fields[4]! : string.Empty,
+                    DateTimeOffset.FromUnixTimeMilliseconds(leaseMs)));
+            }
+        }
+
+        return found
+            .OrderBy(c => c.Scope, StringComparer.Ordinal)
+            .ThenBy(c => c.Id.Value, StringComparer.Ordinal)
+            .Take(take)
+            .ToList();
+    }
+
+    public async ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ct.ThrowIfCancellationRequested();
+        await RedisKeyedMigration.ThrowIfBusyAsync(Db, _keys, claim.Scope).ConfigureAwait(false);
+        var reply = await Db.ScriptEvaluateAsync(
+            RemoveExpiredScript,
+            [_keys.Exact(claim.Scope, claim.ExactHash), _keys.TextIds(claim.Scope)],
+            [claim.Id.Value, claim.Holder, claim.LeaseToken ?? string.Empty, now.ToUnixTimeMilliseconds()]).ConfigureAwait(false);
+        return (int)reply == 1;
+    }
+
+    private bool TryParseExact(RedisKey key, string? scopeFilter, out string scope, out byte[] hash)
+    {
+        var text = (string)key!;
+        var marker = _keys.Prefix + ":{";
+        scope = string.Empty;
+        hash = Array.Empty<byte>();
+        if (!text.StartsWith(marker, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var rest = text[marker.Length..];
+        var split = rest.IndexOf("}:x:", StringComparison.Ordinal);
+        if (split < 0)
+        {
+            return false;
+        }
+
+        scope = UnescapeTag(rest[..split]);
+        if (scopeFilter is not null && !string.Equals(scope, scopeFilter, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            hash = Convert.FromHexString(rest[(split + 4)..]);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        return hash.Length == 32;
+    }
+
+    private static string UnescapeTag(string tag)
+    {
+        if (tag.IndexOf('%') < 0)
+        {
+            return tag;
+        }
+
+        var text = new StringBuilder(tag.Length);
+        for (var i = 0; i < tag.Length; i++)
+        {
+            if (tag[i] == '%' && i + 2 < tag.Length)
+            {
+                var hex = tag.Substring(i + 1, 2);
+                if (hex.Equals("25", StringComparison.OrdinalIgnoreCase))
+                {
+                    text.Append('%');
+                    i += 2;
+                    continue;
+                }
+
+                if (hex.Equals("7B", StringComparison.OrdinalIgnoreCase))
+                {
+                    text.Append('{');
+                    i += 2;
+                    continue;
+                }
+
+                if (hex.Equals("7D", StringComparison.OrdinalIgnoreCase))
+                {
+                    text.Append('}');
+                    i += 2;
+                    continue;
+                }
+            }
+
+            text.Append(tag[i]);
+        }
+
+        return text.ToString();
     }
 
     public async ValueTask PutAsync(

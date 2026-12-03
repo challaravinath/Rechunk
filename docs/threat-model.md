@@ -40,7 +40,7 @@ Without a key provider, ids, band keys, and payloads stay in the 0.1 form.
 - A backup or a copy of the file still has the wrapped key and the ciphertext. Deleting a row is not secure erase.
 - Audit rows and dead letters are not rewritten by the migration. A dead letter can still hold text if that option is on.
 - Vectors, embeddings, and any store outside Rechunk are unchanged. The migration reports old id to new id so the caller can update them.
-- There is no scope key rotation. A new scope key does not re-encrypt old payloads. Destroying a local wrapping key makes those scope keys unreadable. It does not wipe copies.
+- `RotateAsync` keeps older scope key versions so a receipt can still be checked. It does not re-encrypt old payloads, and it does not rewrite chunk ids. A scope that already has fingerprint rows stays on the key version of those rows. Destroying a local wrapping key makes those scope keys unreadable. It does not wipe copies.
 - `Rechunk.Keys.AzureKeyVault` can wrap scope keys with a key that stays in Key Vault. The process receives the unwrapped scope key, not the vault key. Each stored record keeps the vault key id and version that wrapped it, and unwrap uses that version. A newer vault key does not by itself open or break those records, as long as the recorded version can still unwrap. This package is not in the 0.2.0 NuGet release.
 
 ## Key handling

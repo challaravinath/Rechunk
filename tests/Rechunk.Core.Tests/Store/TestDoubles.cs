@@ -160,4 +160,11 @@ public sealed class FlakyStore(IFingerprintStore inner) : IFingerprintStore
 
     public ValueTask<byte[]?> FindHashByTextIdAsync(string scope, ChunkId textId, CancellationToken ct = default) =>
         inner.FindHashByTextIdAsync(scope, textId, ct);
+
+    public ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default) =>
+        inner.ListExpiredClaimsAsync(scope, now, take, ct);
+
+    public ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default) =>
+        inner.RemoveExpiredClaimAsync(claim, now, ct);
 }

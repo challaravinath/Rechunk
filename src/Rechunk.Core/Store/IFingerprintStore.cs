@@ -95,6 +95,21 @@ public interface IFingerprintStore
 
     /// <summary>The digest stored for this text id, or null when there is none.</summary>
     ValueTask<byte[]?> FindHashByTextIdAsync(string scope, ChunkId textId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Pending claims whose lease ended at or before <paramref name="now"/> and that were never committed.
+    /// A claim still inside its lease is left out, and so is a committed row.
+    /// Pass a null scope to read every scope. At most <paramref name="take"/> rows come back, ordered by scope and then by chunk id.
+    /// </summary>
+    ValueTask<IReadOnlyList<ExpiredClaim>> ListExpiredClaimsAsync(
+        string? scope, DateTimeOffset now, int take, CancellationToken ct = default);
+
+    /// <summary>
+    /// Drops one pending claim when it is still uncommitted, its lease is still at or before <paramref name="now"/>,
+    /// and the scope, chunk, holder and lease token still match. Returns false when the row was committed, renewed,
+    /// taken over, or already gone. A committed row is never deleted.
+    /// </summary>
+    ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default);
 }
 
 /// <summary>Ask for a hash. Holder is whatever names one piece of work, for example the queue message id.</summary>
@@ -233,6 +248,18 @@ public sealed record ReleaseRequest(string Scope, ChunkId Id, ReadOnlyMemory<byt
     /// </summary>
     public string? LeaseToken { get; init; }
 }
+
+/// <summary>
+/// A pending claim whose lease has ended and that was never committed.
+/// LeaseToken is the token stored on that row, so a later removal can tell this claim from one that was taken over.
+/// </summary>
+public sealed record ExpiredClaim(
+    string Scope,
+    ChunkId Id,
+    byte[] ExactHash,
+    string Holder,
+    string LeaseToken,
+    DateTimeOffset LeaseUntil);
 
 /// <summary>
 /// Ask to keep a pending claim. LeaseToken has to be the one the claim returned. Lease is how far to move the end, measured from now.

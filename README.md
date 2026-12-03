@@ -20,37 +20,44 @@ Rechunk stitches into your existing RAG pipeline so teams can:
 Keep your own chunker, embedder, vector store, and database. Stitch Rechunk into the middle:
 
 ```text
-  YOUR WORKERS (1..N)          RECHUNK (governed write path)          YOUR AI STACK
-  ===================   +------------------------------------------+  =============
-                        |                                          |
-  Document -> Chunker ->| 1. PII Policy --(block)-> Audit (no leak)|
-                        |      | (pass / masked)                   |
-                        |      v                                   |
-                        | 2. Dedup & Claim --(dup)-> Skip (save $) |
-                        |      | (new: claim lease + token)        |
-                        |      +---(auto-renew while running)----->|--> Embedder
-                        |      | (repeat fail -> DLQ -> replay)    |       |
-                        |      |<---------(write confirmed)--------|<-- Vector Store
-                        |      v                                   |       ^
-                        | 3. Commit & Track                        |       |
-                        |   +-> Revisions ---(orphan chunk IDs)--->|-------+ (no stale)
-                        |   +-> Subject Index (keyed per tenant)   |       |
-                        |   +-> Audit Log (decisions, no raw text) |       |
-                        |                                          |       |
-  Subject ID ---------->| 4. Access & Erasure                      |       |
-   (DSAR / delete)      |   +-> Access Report (what we hold)       |       |
-                        |   +-> Erase Subject ---(chunk IDs)------>|-------+ (0% left)
-                        |   +-> Signed Receipt (HMAC audit proof)  |
-                        +--------------------+---------------------+
-                                             |
-                        +--------------------v---------------------+
-                        | YOUR INFRASTRUCTURE                      |
-                        | State: Memory | SQLite | Redis | SQL     |
-                        | Keys:  Local | Azure Key Vault (scoped)  |
-                        +------------------------------------------+
+  YOUR WORKERS                         RECHUNK                                  YOUR STORES
+  ============   +--------------------------------------------------------+   =============
+                 |                                                        |
+  Chunks +       | 1. PII gate, before any fingerprint                    |
+  Subject refs ->|    Mask -> Fingerprint (keyed HMAC)                    |
+                 |    Block -> ChunkOutcome.Blocked + Audit (no raw text) |
+                 |                                                        |
+                 | 2. Write path                                          |
+                 |    Claim (pending id + lease)                          |
+                 |      -> Embed and vector write                         |
+                 |      -> Commit + subject index                         |
+                 |    Expired-claim sweep ----------------> vector store  |
+                 |      (crash after upsert, before commit)               |
+                 |                                                        |
+                 | 3. Erase subject                                       |
+                 |    Freeze and plan -> Delete vectors -> Confirm gone   |
+                 |      -> HMAC receipt (KeyVersion)                      |
+                 |    Verify looks up that key version after rotation     |
+                 +--------------------------------------------------------+
+                   State: memory, SQLite, Redis, SQL Server
+                   Keys: local wrap, or Azure Key Vault
 ```
 
 How a chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.md).
+
+## Guarantees
+
+Each row names the test that checks it. The tests run in one process, against the in-memory store and SQLite, and against Redis and SQL Server when those are configured. A multi-process chaos run of the same guarantees is planned for 0.6.0.
+
+| Guarantee | Tests | Level |
+| --- | --- | --- |
+| No double commits | `Many_parallel_claimers_of_one_hash_give_exactly_one_winner`, `Committing_twice_is_harmless`, `Concurrent_SimHash_near_duplicates_leave_one_committed_chunk` | Integration-tested (0.5.0) |
+| No orphan vector after a crash between upsert and commit | `A_crash_after_the_vector_write_and_before_commit_is_cleared_by_the_expired_claim_sweep`, `A_failed_vector_delete_leaves_the_expired_claim_so_the_sweep_can_run_again` | Integration-tested (0.5.0) |
+| An erased subject leaves nothing in Rechunk, and the crash sweep leaves no orphan vector | `Erase_removes_the_subject_and_signs_a_receipt`, `A_crash_after_the_vector_write_and_before_commit_is_cleared_by_the_expired_claim_sweep` | Integration-tested (0.5.0) |
+| A complete erasure receipt is written only after the vector delete finishes. A failed delete writes an incomplete receipt and throws | `Erasing_leaves_a_receipt_with_counts_and_no_content`, `A_failed_delete_ends_the_erase_with_an_error_and_an_incomplete_receipt_and_a_retry_finishes_it` | Integration-tested (0.5.0) |
+| The audit log holds no raw PII | `A_finding_is_audited_by_type_and_span_and_the_value_is_not_in_the_trail`, `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | Integration-tested (0.5.0) |
+| A blocked chunk is reported to the caller and is not stored | `The_ingestor_reports_a_blocked_chunk_and_does_not_embed_it`, `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | Integration-tested (0.5.0) |
+| A receipt verifies after the scope key is rotated | `A_receipt_signed_with_v1_verifies_after_the_scope_key_rotates_to_v2` | Integration-tested (0.5.0) |
 
 ## Benchmarks
 

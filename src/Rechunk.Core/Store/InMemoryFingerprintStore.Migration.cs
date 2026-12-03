@@ -256,6 +256,16 @@ public sealed partial class InMemoryFingerprintStore
         public ValueTask<ScopeKey> GetRequiredAsync(string scope, CancellationToken ct = default) =>
             _inner?.GetRequiredAsync(scope, ct) ?? ValueTask.FromResult(_key);
 
+        public ValueTask<ScopeKey?> GetVersionAsync(string scope, int version, CancellationToken ct = default)
+        {
+            if (_inner is not null)
+            {
+                return _inner.GetVersionAsync(scope, version, ct);
+            }
+
+            return ValueTask.FromResult<ScopeKey?>(_key.Version == version ? _key : null);
+        }
+
         public bool TryGetCached(string scope, out ScopeKey key)
         {
             if (string.Equals(scope, _scope, StringComparison.Ordinal) || StoreScopes.IsUserOrLanguage(scope, _scope))

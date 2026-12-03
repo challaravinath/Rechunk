@@ -112,4 +112,30 @@ public static class ErasureReceipts
         var expected = Convert.FromHexString(expectedHex);
         return given.Length == expected.Length && CryptographicOperations.FixedTimeEquals(given, expected);
     }
+
+    /// <summary>
+    /// True when the receipt was signed with the scope key named by <see cref="ErasureReceipt.KeyVersion"/>.
+    /// The comparison of the signature is constant time. A missing version, a missing key, or a changed field returns false.
+    /// </summary>
+    public static async ValueTask<bool> VerifyAsync(IKeyProvider keys, ErasureReceipt receipt, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        ArgumentNullException.ThrowIfNull(receipt);
+        if (!receipt.Available || receipt.Signature is null || receipt.KeyVersion is not int version || string.IsNullOrWhiteSpace(receipt.Scope))
+        {
+            return false;
+        }
+
+        ScopeKey? key;
+        try
+        {
+            key = await keys.GetVersionAsync(receipt.Scope, version, ct).ConfigureAwait(false);
+        }
+        catch (KeyUnavailableException)
+        {
+            return false;
+        }
+
+        return key is { } found && Matches(found, receipt);
+    }
 }
