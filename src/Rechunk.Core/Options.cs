@@ -281,6 +281,9 @@ public sealed class RevisionOptions
     /// <summary>Most chunks that one sweep removes in a go.</summary>
     public int SweepBatchSize { get; set; } = 100;
 
+    /// <summary>How many chunk ids an erasure deletes before it records that progress on the plan.</summary>
+    public int ErasureBatchSize { get; set; } = 64;
+
     internal void Validate()
     {
         if (MaxConflictRetries < 0)
@@ -296,6 +299,11 @@ public sealed class RevisionOptions
         if (SweepBatchSize < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(SweepBatchSize), "SweepBatchSize has to be at least 1.");
+        }
+
+        if (ErasureBatchSize < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ErasureBatchSize), "ErasureBatchSize has to be at least 1.");
         }
     }
 }

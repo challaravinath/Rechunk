@@ -14,8 +14,39 @@ public enum TextMatch
 
 public sealed partial class RevisionTracker
 {
-    private const int PageSize = 200;
     private const int ReasonLimit = 200;
+
+    /// <summary>
+    /// Freezes a document, a source, a subject or a set of chunk ids and stores the plan. Nothing is deleted yet.
+    /// An unfinished plan for the same target is returned as it is.
+    /// </summary>
+    public ValueTask<ErasurePlan> PlanErasureAsync(ErasureRequest request, CancellationToken ct = default) =>
+        _runner.PlanAsync(request, ct);
+
+    /// <summary>
+    /// Deletes the next batches of an unfinished plan and records each finished batch. A finished plan returns its receipt
+    /// and does not delete again. Pass the vector sink the chunks were written to.
+    /// </summary>
+    public ValueTask<ErasureOutcome> ResumeErasureAsync(string scope, string planId, IVectorSink sink, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+        return _runner.ResumeAsync(scope, planId, sink, ct);
+    }
+
+    /// <summary>
+    /// Signs the receipt and writes the audit event once every planned delete has succeeded. A finished plan returns the
+    /// same receipt again.
+    /// </summary>
+    public ValueTask<ErasureOutcome> ConfirmErasureAsync(string scope, string planId, CancellationToken ct = default) =>
+        _runner.ConfirmAsync(scope, planId, ct: ct);
+
+    /// <summary>Unfinished erasure plans, oldest first. A null scope lists every scope in this plan store.</summary>
+    public ValueTask<IReadOnlyList<ErasurePlan>> ListIncompleteErasuresAsync(string? scope = null, CancellationToken ct = default) =>
+        _runner.ListIncompleteAsync(scope, ct);
+
+    /// <summary>The stored plan, or null when this scope has no plan with that id.</summary>
+    public ValueTask<ErasurePlan?> GetErasurePlanAsync(string scope, string planId, CancellationToken ct = default) =>
+        _runner.GetAsync(scope, planId, ct);
 
     /// <summary>
     /// Right to erasure. Name a document, a source, or both. A document is erased with its vectors, fingerprints and dead
@@ -40,83 +71,34 @@ public sealed partial class RevisionTracker
         var scope = string.IsNullOrWhiteSpace(request.Scope) ? _options.DefaultScope : request.Scope;
         var actor = string.IsNullOrWhiteSpace(request.RequestedBy) ? "erase" : request.RequestedBy;
         var reason = string.IsNullOrWhiteSpace(request.Reason) ? "erased on request" : request.Reason;
-
-        var documents = new List<DocumentId>();
-        if (request.Document is { } named)
+        if (request.Document is { } named && source is not null)
         {
-            if (source is not null)
+            var manifest = await _store.GetAsync(scope, named, ct).ConfigureAwait(false);
+            if (manifest?.Source != source)
             {
-                var manifest = await _store.GetAsync(scope, named, ct).ConfigureAwait(false);
-                if (manifest?.Source != source)
-                {
-                    throw new InvalidOperationException("The document does not belong to that source, so nothing was erased.");
-                }
-            }
-
-            documents.Add(named);
-        }
-        else
-        {
-            string? after = null;
-            while (true)
-            {
-                var page = await _store.ListDocumentsAsync(scope, source, after, PageSize, ct).ConfigureAwait(false);
-                documents.AddRange(page.Select(d => d.Document));
-                if (page.Count < PageSize)
-                {
-                    break;
-                }
-
-                after = page[^1].Document.Value;
+                throw new InvalidOperationException("The document does not belong to that source, so nothing was erased.");
             }
         }
 
-        int docs = 0, chunks = 0, vectors = 0, rows = 0;
-        Exception? failure = null;
+        ErasurePlan? plan = null;
         try
         {
-            foreach (var document in documents)
-            {
-                ct.ThrowIfCancellationRequested();
-                var before = await _store.GetAsync(scope, document, ct).ConfigureAwait(false);
-                var done = await ReviseCoreAsync(
-                    document, scope, Array.Empty<ChunkInput>(), NoEmbedder.Instance, sink, null, actor, AuditKind.Erased, reason, null, ct)
-                    .ConfigureAwait(false);
-
-                if (done.Result.Status is RevisionStatus.Conflict or RevisionStatus.Blocked)
-                {
-                    throw new InvalidOperationException(
-                        $"The document could not be erased because it kept changing or a chunk was busy ({done.Result.Status}). Try again.");
-                }
-
-                rows += done.FingerprintRows + await RemoveDeadLettersAsync(scope, document, ct).ConfigureAwait(false);
-                vectors += done.Result.Deleted;
-                chunks += done.Result.Deleted;
-                if (before is { IsDeleted: false })
-                {
-                    docs++;
-                }
-
-                if (done.SweepFailed)
-                {
-                    throw new InvalidOperationException(
-                        "Some vectors could not be deleted yet. The document is erased, run the erase again to finish deleting them.");
-                }
-            }
+            var kind = request.Document is null ? ErasureTargetKind.Source : ErasureTargetKind.Document;
+            plan = await _runner.PlanAsync(new ErasureRequest(scope, kind, reason, actor, request.Document, source), ct).ConfigureAwait(false);
+            await _runner.ResumeAsync(scope, plan.Id, sink, ct).ConfigureAwait(false);
+            return (await _runner.ConfirmAsync(scope, plan.Id, ct: ct).ConfigureAwait(false)).Result;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
         {
-            failure = ex;
+            var current = plan is null ? null : await _runner.GetAsync(scope, plan.Id, ct).ConfigureAwait(false);
+            var counts = current ?? plan;
+            await WriteReceiptAsync(
+                scope, request.Document, source, actor, reason,
+                counts?.Documents ?? 0, counts?.VectorsDeleted ?? 0, counts?.VectorsDeleted ?? 0, counts?.StateRowsDeleted ?? 0, true, ct)
+                .ConfigureAwait(false);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+            throw;
         }
-
-        var receipt = await WriteReceiptAsync(
-            scope, request.Document, source, actor, reason, docs, chunks, vectors, rows, failure is not null, ct).ConfigureAwait(false);
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
-
-        return new EraseResult(vectors, rows, docs, chunks, receipt);
     }
 
     /// <summary>
@@ -136,11 +118,25 @@ public sealed partial class RevisionTracker
 
         await DrainSafelyAsync(ct).ConfigureAwait(false);
         var ids = chunks.Where(c => !string.IsNullOrEmpty(c.Value)).Distinct().ToList();
-        var result = await EraseIdsWithReceiptOnFailureAsync(scope, ids, sink, actor, reason, ct).ConfigureAwait(false);
-        var receipt = await WriteReceiptAsync(
-            scope, null, null, actor, reason, result.Documents, result.Chunks, result.VectorsDeleted, result.StateRowsDeleted, false, ct)
-            .ConfigureAwait(false);
-        return result with { ReceiptId = receipt };
+        if (ids.Count == 0)
+        {
+            var empty = await WriteReceiptAsync(scope, null, null, actor, reason, 0, 0, 0, 0, false, ct).ConfigureAwait(false);
+            return new EraseResult(0, 0, 0, 0, empty);
+        }
+
+        try
+        {
+            var plan = await _runner.PlanAsync(
+                new ErasureRequest(scope, ErasureTargetKind.Chunks, reason, actor, Chunks: ids), ct).ConfigureAwait(false);
+            await _runner.ResumeAsync(scope, plan.Id, sink, ct).ConfigureAwait(false);
+            return (await _runner.ConfirmAsync(scope, plan.Id, ct: ct).ConfigureAwait(false)).Result;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            await WriteReceiptAsync(scope, null, null, actor, reason, 0, 0, 0, 0, true, ct).ConfigureAwait(false);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+            throw;
+        }
     }
 
     /// <summary>
@@ -175,27 +171,42 @@ public sealed partial class RevisionTracker
         var ids = matches.Select(m => m.Existing).Distinct().ToList();
         var described = await _pipeline.DescribeAsync(scope, input, ct).ConfigureAwait(false);
         var own = described.Id;
-        var rows = 0;
 
-        var result = ids.Count == 0
-            ? new EraseResult(0, 0)
-            : await EraseIdsWithReceiptOnFailureAsync(scope, ids, sink, actor, reason, ct).ConfigureAwait(false);
-
-        // the row of the text itself: it points at the owner, which is the chunk when the text was stored as it is
-        if (described.Digest is { Length: > 0 } hash)
+        try
         {
-            var effective = LanguageTags.ScopeFor(scope, described.Language);
-            foreach (var owner in ids.Prepend(own).Distinct())
+            ErasurePlan? plan = null;
+            if (ids.Count > 0)
             {
-                rows += await _fingerprints.ForgetExactAsync(effective, owner, new ReadOnlyMemory<byte>[] { hash }, ct).ConfigureAwait(false);
+                plan = await _runner.PlanAsync(
+                    new ErasureRequest(scope, ErasureTargetKind.Chunks, reason, actor, Chunks: ids), ct).ConfigureAwait(false);
+                await _runner.ResumeAsync(scope, plan.Id, sink, ct).ConfigureAwait(false);
             }
-        }
 
-        result = result with { StateRowsDeleted = result.StateRowsDeleted + rows };
-        var receipt = await WriteReceiptAsync(
-            scope, null, null, actor, reason, result.Documents, result.Chunks, result.VectorsDeleted, result.StateRowsDeleted, false, ct)
-            .ConfigureAwait(false);
-        return result with { ReceiptId = receipt };
+            var rows = 0;
+            // the row of the text itself: it points at the owner, which is the chunk when the text was stored as it is
+            if (described.Digest is { Length: > 0 } hash)
+            {
+                var effective = LanguageTags.ScopeFor(scope, described.Language);
+                foreach (var owner in ids.Prepend(own).Distinct())
+                {
+                    rows += await _fingerprints.ForgetExactAsync(effective, owner, new ReadOnlyMemory<byte>[] { hash }, ct).ConfigureAwait(false);
+                }
+            }
+
+            if (plan is null)
+            {
+                var receipt = await WriteReceiptAsync(scope, null, null, actor, reason, 0, 0, 0, rows, false, ct).ConfigureAwait(false);
+                return new EraseResult(0, rows, 0, 0, receipt);
+            }
+
+            return (await _runner.ConfirmAsync(scope, plan.Id, rows, ct).ConfigureAwait(false)).Result;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            await WriteReceiptAsync(scope, null, null, actor, reason, 0, 0, 0, 0, true, ct).ConfigureAwait(false);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+            throw;
+        }
     }
 
     /// <summary>
@@ -250,173 +261,6 @@ public sealed partial class RevisionTracker
         return await EraseChunksAsync(scope, ids, sink, reason, requestedBy, ct).ConfigureAwait(false);
     }
 
-    // A failed erase still leaves a receipt, marked incomplete, and then fails the same way.
-    private async ValueTask<EraseResult> EraseIdsWithReceiptOnFailureAsync(
-        string scope, List<ChunkId> ids, IVectorSink sink, string actor, string reason, CancellationToken ct)
-    {
-        try
-        {
-            return await EraseIdsAsync(scope, ids, sink, actor, reason, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
-        {
-            await WriteReceiptAsync(scope, null, null, actor, reason, 0, 0, 0, 0, true, ct).ConfigureAwait(false);
-            throw;
-        }
-    }
-
-    private async ValueTask<EraseResult> EraseIdsAsync(
-        string scope, List<ChunkId> ids, IVectorSink sink, string actor, string reason, CancellationToken ct)
-    {
-        if (ids.Count == 0)
-        {
-            return new EraseResult(0, 0);
-        }
-
-        var wanted = ids.Select(i => i.Value).ToHashSet(StringComparer.Ordinal);
-        var documents = new List<DocumentRef>();
-        string? after = null;
-        while (true)
-        {
-            var page = await _store.ListDocumentsUsingAsync(scope, ids, after, PageSize, ct).ConfigureAwait(false);
-            documents.AddRange(page);
-            if (page.Count < PageSize)
-            {
-                break;
-            }
-
-            after = page[^1].Document.Value;
-        }
-
-        // chunks that no revision ever knew are deleted directly, so they have to be told apart before the documents change
-        var unknown = new List<ChunkId>();
-        foreach (var id in ids)
-        {
-            if (await _store.GetRefAsync(scope, id, ct).ConfigureAwait(false) is null)
-            {
-                unknown.Add(id);
-            }
-        }
-
-        var rows = 0;
-        var touched = 0;
-        var events = new List<AuditEvent>();
-        foreach (var doc in documents)
-        {
-            var (changed, removedRows, dropped, revision, source) = await DropFromDocumentAsync(scope, doc.Document, wanted, sink, ct).ConfigureAwait(false);
-            rows += removedRows;
-            if (changed)
-            {
-                touched++;
-                events.AddRange(dropped.Select(d => new AuditEvent(
-                    d, doc.Document, revision, source ?? string.Empty, _time.GetUtcNow(), string.Empty, AuditKind.Erased, reason)
-                {
-                    Scope = scope,
-                    Language = LanguageTags.FromId(d),
-                    Stage = AuditStages.Erasure,
-                    Actor = actor,
-                }));
-            }
-        }
-
-        var sweep = await SweepAsync(scope, sink, ct).ConfigureAwait(false);
-        rows += sweep.FingerprintRowsRemoved;
-        var vectors = sweep.Retired.Count(r => wanted.Contains(r.Value));
-
-        if (unknown.Count > 0)
-        {
-            await sink.DeleteAsync(scope, unknown, ct).ConfigureAwait(false);
-            foreach (var id in unknown)
-            {
-                var language = LanguageTags.FromId(id);
-                var effective = LanguageTags.ScopeFor(scope, language);
-                if (LanguageTags.TryParseId(id, out var hash, out _))
-                {
-                    rows += await _fingerprints.ForgetAsync(effective, id, new ReadOnlyMemory<byte>[] { hash }, ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    var owned = await _fingerprints.ListOwnedHashesAsync(effective, id, ct).ConfigureAwait(false);
-                    if (owned.Count > 0)
-                    {
-                        rows += await _fingerprints.ForgetAsync(effective, id, owned.Select(h => (ReadOnlyMemory<byte>)h).ToList(), ct).ConfigureAwait(false);
-                    }
-                }
-            }
-
-            vectors += unknown.Count;
-        }
-
-        var left = 0;
-        foreach (var id in ids)
-        {
-            if (await _store.GetRefAsync(scope, id, ct).ConfigureAwait(false) is not null)
-            {
-                left++;
-            }
-        }
-
-        await WriteEventsAsync(events, ct).ConfigureAwait(false);
-        if (sweep.Failed > 0)
-        {
-            throw new InvalidOperationException(
-                "Some vectors could not be deleted yet. The documents are changed, run the erase again to finish deleting them.");
-        }
-
-        return new EraseResult(vectors, rows, touched, ids.Count - left, null);
-    }
-
-    // Commits the document again without the entries that are, or point at, one of the chunks.
-    private async ValueTask<(bool Changed, int Rows, List<ChunkId> Dropped, int Revision, string? Source)> DropFromDocumentAsync(
-        string scope, DocumentId document, HashSet<string> wanted, IVectorSink sink, CancellationToken ct)
-    {
-        var retries = _options.Revisions.MaxConflictRetries;
-        var rows = 0;
-        for (var attempt = 0; ; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            var manifest = await _store.GetAsync(scope, document, ct).ConfigureAwait(false);
-            if (manifest is null)
-            {
-                return (false, rows, new List<ChunkId>(), 0, null);
-            }
-
-            var hit = manifest.Entries.Where(e => wanted.Contains(e.Id.Value) || wanted.Contains(e.Target.Value)).ToList();
-            if (hit.Count == 0)
-            {
-                return (false, rows, new List<ChunkId>(), manifest.Revision, manifest.Source);
-            }
-
-            var keep = manifest.Entries.Except(hit).ToList();
-            var keepIds = keep.Select(e => e.Id.Value).ToHashSet(StringComparer.Ordinal);
-            rows += await ForgetDroppedAliasesAsync(scope, document, manifest.Entries, keepIds, ct).ConfigureAwait(false);
-
-            var commit = await _store.CommitAsync(
-                new CommitRevisionRequest(scope, document, manifest.Revision, keep, _time.GetUtcNow()), ct).ConfigureAwait(false);
-            if (commit.Status == CommitRevisionStatus.Committed)
-            {
-                var dropped = hit.Select(e => e.Id).Concat(hit.Select(e => e.Target)).Where(i => wanted.Contains(i.Value)).Distinct().ToList();
-                return (true, rows, dropped, commit.Revision, manifest.Source);
-            }
-
-            if (commit.Status == CommitRevisionStatus.Blocked)
-            {
-                var sweep = await SweepSafelyAsync(scope, sink, ct).ConfigureAwait(false);
-                rows += sweep.FingerprintRowsRemoved;
-            }
-
-            if (attempt >= retries)
-            {
-                throw new InvalidOperationException(
-                    $"A document could not be changed because it kept changing or a chunk was busy ({commit.Status}). Try again.");
-            }
-
-            if (_options.Revisions.ConflictDelay > TimeSpan.Zero)
-            {
-                await Task.Delay(_options.Revisions.ConflictDelay, _time, ct).ConfigureAwait(false);
-            }
-        }
-    }
 
     // A duplicate that was stored as an alias has an exact row of its own, pointing at the chunk it duplicates. When the
     // document that had it lets go, the row goes too, unless another document still has the same text. When the chunk it

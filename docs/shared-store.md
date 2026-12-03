@@ -124,11 +124,11 @@ A queue has its own idea of a failed message: after a number of deliveries it mo
 | Survives a restart | no | yes | depends on how Redis persists |
 | Good for | tests, one process | one machine, local development | several instances |
 
-In memory, SQLite and Redis get the same test suite (`FingerprintStoreContract`, `DeadLetterStoreContract` and `RevisionStoreContract` in the test project). SQL Server runs that suite too, and the audit log suite. The near duplicate logic is written once in the core library. A backend only stores the exact hash rows and some opaque rows under band keys, so the backends do not each need their own idea of what a near duplicate is.
+In memory, SQLite and Redis get the same test suite (`FingerprintStoreContract`, `DeadLetterStoreContract`, `RevisionStoreContract` and `ErasurePlanContract` in the test project). SQL Server runs that suite too, and the audit log suite. The near duplicate logic is written once in the core library. A backend only stores the exact hash rows and some opaque rows under band keys, so the backends do not each need their own idea of what a near duplicate is.
 
 ### SQLite
 
-Tables are created on first use: `rechunk_exact`, `rechunk_band_entry`, `rechunk_band_key` and `rechunk_dead_letter`, plus `rechunk_doc`, `rechunk_doc_chunk`, `rechunk_ref` and `rechunk_alias` for revisions (see [revisions.md](revisions.md)). A database made by an older version gets the new `language` column on its dead letters, and a `lease_token` column on `rechunk_exact`, when it is opened. `SqliteFingerprintBackend.SchemaSql` has the statements if you prefer your own migrations. The database is put in WAL mode.
+Tables are created on first use: `rechunk_exact`, `rechunk_band_entry`, `rechunk_band_key` and `rechunk_dead_letter`, plus `rechunk_doc`, `rechunk_doc_chunk`, `rechunk_ref` and `rechunk_alias` for revisions (see [revisions.md](revisions.md)), and `rechunk_erasure_plan`, `rechunk_erasure_chunk` and `rechunk_erasure_doc` for erasure plans (see [erasure.md](erasure.md)). A database made by an older version gets the new `language` column on its dead letters, a `lease_token` column on `rechunk_exact`, and the erasure plan tables, when it is opened. `SqliteFingerprintBackend.SchemaSql` has the statements if you prefer your own migrations. The database is put in WAL mode.
 
 SQLite lets one writer at a time in, so many workers on one file wait for each other (the connection default is a 30 second busy timeout). That is fine for one machine and a modest rate. Use a file, not `:memory:`, because every call opens its own connection.
 
@@ -140,7 +140,7 @@ Lease times are stored as unix milliseconds. Dead letters are sorted sets scored
 
 ## SQL Server
 
-`Rechunk.Storage.SqlServer` keeps fingerprints, revisions, the audit log, dead letters, the subject index and wrapped scope keys in SQL Server or Azure SQL. The first call creates the tables in the `rechunk` schema. Set `CreateTables` to false and run [sqlserver-schema.sql](sqlserver-schema.sql) when a DBA owns the database. An exact table from an older version gains `lease_token` when that script runs.
+`Rechunk.Storage.SqlServer` keeps fingerprints, revisions, the audit log, dead letters, the subject index, wrapped scope keys and erasure plans in SQL Server or Azure SQL. The first call creates the tables in the `rechunk` schema. Set `CreateTables` to false and run [sqlserver-schema.sql](sqlserver-schema.sql) when a DBA owns the database. An exact table from an older version gains `lease_token` when that script runs, and the erasure plan tables are created if they are missing.
 
 A claim locks the exact hash row with `UPDLOCK` and `HOLDLOCK`. A revision commit takes an exclusive application lock on the document, then locks the chunk rows it changes in name order. Subject link and unlink take an exclusive application lock on that chunk. An audit append and a dead letter write lock the one row they change, so two writers of different ids do not block on a range over the whole table.
 

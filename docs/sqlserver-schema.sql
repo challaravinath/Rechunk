@@ -265,3 +265,84 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_dead_letter_chunk' AN
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_dead_letter_document' AND object_id = OBJECT_ID(N'rechunk.dead_letter'))
     CREATE INDEX ix_dead_letter_document ON [rechunk].[dead_letter] (document_key, failed_at, id_key);
+
+IF OBJECT_ID(N'rechunk.erasure_plan', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[erasure_plan] (
+        scope              NVARCHAR(400) NOT NULL,
+        id                 NVARCHAR(64)  COLLATE Latin1_General_BIN2 NOT NULL,
+        kind               INT           NOT NULL,
+        selector           NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        selector_key       AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', selector)) PERSISTED NOT NULL,
+        document           NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NULL,
+        source             NVARCHAR(400) COLLATE Latin1_General_BIN2 NULL,
+        subject_kind       NVARCHAR(400) COLLATE Latin1_General_BIN2 NULL,
+        subject_id         NVARCHAR(200) COLLATE Latin1_General_BIN2 NULL,
+        reason             NVARCHAR(400) COLLATE Latin1_General_BIN2 NOT NULL,
+        requested_by       NVARCHAR(400) COLLATE Latin1_General_BIN2 NOT NULL,
+        status             INT           NOT NULL,
+        created_at         BIGINT        NOT NULL,
+        updated_at         BIGINT        NOT NULL,
+        batch_size         INT           NOT NULL,
+        manifests_done     BIT           NOT NULL,
+        letters_done       BIT           NOT NULL,
+        vectors_deleted    INT           NOT NULL,
+        state_rows         INT           NOT NULL,
+        documents          INT           NOT NULL,
+        refs_removed       INT           NOT NULL,
+        revisions          INT           NOT NULL,
+        subject_links      INT           NOT NULL,
+        linked_chunks      INT           NOT NULL,
+        extra_rows         INT           NOT NULL,
+        receipt_ready      BIT           NOT NULL,
+        receipt_available  BIT           NOT NULL,
+        receipt_id         NVARCHAR(64)  COLLATE Latin1_General_BIN2 NULL,
+        receipt_at         BIGINT        NULL,
+        key_version        INT           NULL,
+        signature          NVARCHAR(128) COLLATE Latin1_General_BIN2 NULL,
+        audit_receipt_id   NVARCHAR(64)  COLLATE Latin1_General_BIN2 NULL,
+        CONSTRAINT pk_erasure_plan PRIMARY KEY (scope, id)
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_erasure_open' AND object_id = OBJECT_ID(N'rechunk.erasure_plan'))
+    CREATE INDEX ix_erasure_open ON [rechunk].[erasure_plan] (scope, status, created_at, id);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_erasure_subject' AND object_id = OBJECT_ID(N'rechunk.erasure_plan'))
+    CREATE INDEX ix_erasure_subject ON [rechunk].[erasure_plan] (scope, subject_id) WHERE subject_id IS NOT NULL;
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ux_erasure_selector' AND object_id = OBJECT_ID(N'rechunk.erasure_plan'))
+    CREATE UNIQUE INDEX ux_erasure_selector ON [rechunk].[erasure_plan] (scope, selector_key) WHERE status <> 2;
+
+IF OBJECT_ID(N'rechunk.erasure_chunk', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[erasure_chunk] (
+        scope        NVARCHAR(400) NOT NULL,
+        plan_id      NVARCHAR(64)  COLLATE Latin1_General_BIN2 NOT NULL,
+        chunk        NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        chunk_key    AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', chunk)) PERSISTED NOT NULL,
+        role         INT           NOT NULL,
+        done         BIT           NOT NULL,
+        document     NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NULL,
+        source       NVARCHAR(400) COLLATE Latin1_General_BIN2 NULL,
+        CONSTRAINT pk_erasure_chunk PRIMARY KEY (scope, plan_id, chunk_key)
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_erasure_chunk_lookup' AND object_id = OBJECT_ID(N'rechunk.erasure_chunk'))
+    CREATE INDEX ix_erasure_chunk_lookup ON [rechunk].[erasure_chunk] (scope, chunk_key);
+
+IF OBJECT_ID(N'rechunk.erasure_doc', N'U') IS NULL
+BEGIN
+    CREATE TABLE [rechunk].[erasure_doc] (
+        scope          NVARCHAR(400) NOT NULL,
+        plan_id        NVARCHAR(64)  COLLATE Latin1_General_BIN2 NOT NULL,
+        document       NVARCHAR(MAX) COLLATE Latin1_General_BIN2 NOT NULL,
+        document_key   AS CONVERT(VARBINARY(32), HASHBYTES('SHA2_256', document)) PERSISTED NOT NULL,
+        cleared        BIT           NOT NULL,
+        CONSTRAINT pk_erasure_doc PRIMARY KEY (scope, plan_id, document_key)
+    );
+END
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_erasure_doc_lookup' AND object_id = OBJECT_ID(N'rechunk.erasure_doc'))
+    CREATE INDEX ix_erasure_doc_lookup ON [rechunk].[erasure_doc] (scope, document_key);

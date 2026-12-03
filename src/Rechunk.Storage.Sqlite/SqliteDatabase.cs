@@ -167,6 +167,66 @@ internal sealed class SqliteDatabase
             subject  TEXT NOT NULL,
             PRIMARY KEY (scope, chunk, subject)
         ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS rechunk_erasure_plan (
+            scope              TEXT    NOT NULL,
+            id                 TEXT    NOT NULL,
+            kind               INTEGER NOT NULL,
+            selector           TEXT    NOT NULL,
+            document           TEXT,
+            source             TEXT,
+            subject_kind       TEXT,
+            subject_id         TEXT,
+            reason             TEXT    NOT NULL,
+            requested_by       TEXT    NOT NULL,
+            status             INTEGER NOT NULL,
+            created_at         INTEGER NOT NULL,
+            updated_at         INTEGER NOT NULL,
+            batch_size         INTEGER NOT NULL,
+            manifests_done     INTEGER NOT NULL,
+            letters_done       INTEGER NOT NULL,
+            vectors_deleted    INTEGER NOT NULL,
+            state_rows         INTEGER NOT NULL,
+            documents          INTEGER NOT NULL,
+            refs_removed       INTEGER NOT NULL,
+            revisions          INTEGER NOT NULL,
+            subject_links      INTEGER NOT NULL,
+            linked_chunks      INTEGER NOT NULL,
+            extra_rows         INTEGER NOT NULL,
+            receipt_ready      INTEGER NOT NULL,
+            receipt_available  INTEGER NOT NULL,
+            receipt_id         TEXT,
+            receipt_at         INTEGER,
+            key_version        INTEGER,
+            signature          TEXT,
+            audit_receipt_id   TEXT,
+            PRIMARY KEY (scope, id)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS rechunk_erasure_chunk (
+            scope      TEXT    NOT NULL,
+            plan_id    TEXT    NOT NULL,
+            chunk      TEXT    NOT NULL,
+            role       INTEGER NOT NULL,
+            done       INTEGER NOT NULL,
+            document   TEXT,
+            source     TEXT,
+            PRIMARY KEY (scope, plan_id, chunk)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS rechunk_erasure_doc (
+            scope     TEXT    NOT NULL,
+            plan_id   TEXT    NOT NULL,
+            document  TEXT    NOT NULL,
+            cleared   INTEGER NOT NULL,
+            PRIMARY KEY (scope, plan_id, document)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_open ON rechunk_erasure_plan (scope, status, created_at);
+        CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_chunk ON rechunk_erasure_chunk (scope, chunk);
+        CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_doc ON rechunk_erasure_doc (scope, document);
+        CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_subject ON rechunk_erasure_plan (scope, subject_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_rechunk_erasure_selector ON rechunk_erasure_plan (scope, selector) WHERE status <> 2;
         """;
 
     // Changes for databases that an older version created. CREATE TABLE IF NOT EXISTS does not touch an existing table.
@@ -218,6 +278,68 @@ internal sealed class SqliteDatabase
             ) WITHOUT ROWID;
             """);
         Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_subject_lookup ON rechunk_subject (scope, kind, subject);");
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS rechunk_erasure_plan (
+                scope              TEXT    NOT NULL,
+                id                 TEXT    NOT NULL,
+                kind               INTEGER NOT NULL,
+                selector           TEXT    NOT NULL,
+                document           TEXT,
+                source             TEXT,
+                subject_kind       TEXT,
+                subject_id         TEXT,
+                reason             TEXT    NOT NULL,
+                requested_by       TEXT    NOT NULL,
+                status             INTEGER NOT NULL,
+                created_at         INTEGER NOT NULL,
+                updated_at         INTEGER NOT NULL,
+                batch_size         INTEGER NOT NULL,
+                manifests_done     INTEGER NOT NULL,
+                letters_done       INTEGER NOT NULL,
+                vectors_deleted    INTEGER NOT NULL,
+                state_rows         INTEGER NOT NULL,
+                documents          INTEGER NOT NULL,
+                refs_removed       INTEGER NOT NULL,
+                revisions          INTEGER NOT NULL,
+                subject_links      INTEGER NOT NULL,
+                linked_chunks      INTEGER NOT NULL,
+                extra_rows         INTEGER NOT NULL,
+                receipt_ready      INTEGER NOT NULL,
+                receipt_available  INTEGER NOT NULL,
+                receipt_id         TEXT,
+                receipt_at         INTEGER,
+                key_version        INTEGER,
+                signature          TEXT,
+                audit_receipt_id   TEXT,
+                PRIMARY KEY (scope, id)
+            ) WITHOUT ROWID;
+            """);
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS rechunk_erasure_chunk (
+                scope      TEXT    NOT NULL,
+                plan_id    TEXT    NOT NULL,
+                chunk      TEXT    NOT NULL,
+                role       INTEGER NOT NULL,
+                done       INTEGER NOT NULL,
+                document   TEXT,
+                source     TEXT,
+                PRIMARY KEY (scope, plan_id, chunk)
+            ) WITHOUT ROWID;
+            """);
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS rechunk_erasure_doc (
+                scope     TEXT    NOT NULL,
+                plan_id   TEXT    NOT NULL,
+                document  TEXT    NOT NULL,
+                cleared   INTEGER NOT NULL,
+                PRIMARY KEY (scope, plan_id, document)
+            ) WITHOUT ROWID;
+            """);
+        Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_open ON rechunk_erasure_plan (scope, status, created_at);");
+        Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_chunk ON rechunk_erasure_chunk (scope, chunk);");
+        Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_doc ON rechunk_erasure_doc (scope, document);");
+        Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_erasure_subject ON rechunk_erasure_plan (scope, subject_id);");
+        Execute(connection, "CREATE UNIQUE INDEX IF NOT EXISTS ux_rechunk_erasure_selector ON rechunk_erasure_plan (scope, selector) WHERE status <> 2;");
         Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_exact_chunk ON rechunk_exact (scope, chunk);");
         Execute(connection, "CREATE INDEX IF NOT EXISTS ix_rechunk_exact_text ON rechunk_exact (scope, text_id);");
     }

@@ -42,30 +42,56 @@ SQL Server and Azure SQL parity in `Rechunk.Storage.SqlServer`: fingerprints, re
 
 ## Planned
 
-### 0.5.0 Lease renewal and erasure
-- Lease renewal for long embedding jobs.
-- Concurrent near-duplicate behavior tested and documented across stores.
-- Atomic erasure across the vector, its fingerprints, its lineage, and the receipt.
+### 0.5.0 Multi-worker correctness and atomic erasure
+- Lease renewal with fencing tokens for long embedding jobs.
+- Lock-free concurrent near-duplicate winner check tested across all four stores.
+- Atomic, resumable erasure: freeze and plan, batched delete, then confirm and sign the receipt only after deletion succeeds.
+- Expired pending-claim sweep against the vector sink to close the crash window between vector upsert and commit, backed by a deterministic integration test.
+- Historical key-version lookup on IKeyProvider so rotated HMAC keys still verify older receipts.
+- Updated architecture diagram and an initial Guarantees table in the README distinguishing what is integration-tested in 0.5.0 from what moves to real-process chaos in 0.6.0.
+- Continues multi-targeting 
+et10.0 (primary) and 
+et8.0 for callers still transitioning off .NET 8.
 
-### 0.6.0 Proof and quality
-- Fault injection and property tests for claims, leases and erasure, with published results.
-- An answer quality benchmark, so dedup and masking never quietly hurt retrieval.
-- Design notes on the main trade-offs.
-- XML docs on the whole public API.
+### 0.5.1 Store batching and same-run benchmarks
+- Optional store batching (TryClaimBatchAsync, CommitBatchAsync, LookupBandsBatchAsync) for SQL Server, Redis, and SQLite.
+- Multi-iteration benchmarks comparing all four stores within the same CI run, reporting median, p95, and runner specs.
 
-### 0.7.0 More stores and retention
-- Sinks for Azure AI Search, pgvector and Qdrant, each with a test that checks a deleted vector is really gone.
+### 0.6.0 Real-process chaos runner and shared invariant checker
+- Multi-process kill -9 chaos runner against Docker Redis and SQL Server via GitHub Actions, logging --seed and the exact fault schedule on every run.
+- Covers crash after vector upsert before commit, concurrent near-duplicate clusters with an explicit similarity threshold, and erasure races (no receipt before confirmed delete, idempotent resume, and concurrent ingest blocked during freeze).
+- One shared post-run invariant checker after every chaos run: 1:1 bijection between sink vectors and committed records, zero remnants for erased subjects, every receipt verifies, and an audit-log scan for raw test PII.
+- Updates the README Guarantees table with live chaos test links.
+
+### 0.6.1 Infrastructure and security fault proofs
+- Mid-run Docker Redis and SQL Server restarts, not only sink failures.
+- Container clock skew tests proving leases expire by the store clock rather than worker wall clocks.
+- Mid-run HMAC key rotation verifying that earlier receipts still validate.
+
+### 0.6.2 Seeded fault injection and stale-citation proof
+- Deterministic seeded fault-injection harness for claims, leases, and erasure.
+- Real-data stale-citation prevention proof and answer-quality check so dedup and masking do not quietly hurt retrieval.
+
+### 0.6.3 Multi-subject erasure and full-store PII scan
+- Real-data Enron multi-subject erasure proof.
+- Extends the 0.6.0 audit-log PII check with Gretel labelled spans scanned across the stores as well as the audit log.
+
+### 0.7.0 Live vector stores and retention
+- Sinks for Azure AI Search, pgvector, and Qdrant tested against live containers.
+- Deletion checks assert stored counts (Qdrant point count, pgvector row count) alongside re-querying so deleted vectors are gone from storage, not only filtered from search.
 - Retention by purpose: every chunk carries a purpose and an expiry, and a sweeper erases expired chunks with receipts.
 
-### 0.8.0 Beyond .NET
-- A service mode with HTTP in front of the same core.
-- A Python SDK, and adapters for LangChain and LlamaIndex ingestion.
-- A small webhook API so privacy request tools can call Rechunk for the AI memory part of a request.
+### 0.8.0 Sidecar server and webhook security
+- Docker Rechunk.Server exposing the same core over HTTP with authentication.
+- Signed erasure webhooks with signature verification so privacy request tools can drive Rechunk safely.
 
-### 1.0.0 Agent memory
+### 0.8.1 Python SDK and ingestion adapters
+- Python client and adapters for LangChain and LlamaIndex with end-to-end tests covering safe, idempotent plan, delete, and confirm retries.
+
+### 1.0.0 Agent memory and stable release
 - The same write path for memories that agents save, starting with Semantic Kernel and Microsoft Agent Framework, then an MCP server.
-- A stable public API and stored formats.
-- A security review of the store.
+- Stable public API, full XML docs, and stable stored formats.
+- Security sign-off: written threat model review, automated dependency scanning, a published software bill of materials (SBOM), and an external security review.
 
 ## Running through every version
 
