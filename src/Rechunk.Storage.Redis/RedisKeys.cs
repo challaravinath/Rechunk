@@ -90,6 +90,15 @@ internal sealed class RedisKeys(string prefix)
 
     public string SubjectChunkPrefix(string scope) => $"{prefix}:{{{Tag(scope)}}}:sj:";
 
+    public RedisKey ErasurePlan(string scope, string planId) => $"{prefix}:{{{Tag(scope)}}}:ep:{planId}";
+
+    public RedisKey ErasureOpen(string scope) => $"{prefix}:{{{Tag(scope)}}}:ep:open";
+
+    public RedisKey ErasureSelectors(string scope) => $"{prefix}:{{{Tag(scope)}}}:ep:sel";
+
+    // unfinished plans in every scope, so a restarted worker can list them without knowing the scope
+    public RedisKey ErasureOpenAll => $"{prefix}:{{erasure}}:open";
+
     private static string Tag(string scope)
     {
         if (scope.IndexOfAny(['{', '}', '%']) < 0)

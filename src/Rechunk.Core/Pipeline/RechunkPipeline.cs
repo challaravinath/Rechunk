@@ -32,6 +32,8 @@ public sealed partial class RechunkPipeline
     private readonly ISubjectIndex? _subjects;
     private readonly IRevisionStore? _revisions;
     private readonly AuditWriter? _audit;
+    private readonly IErasurePlanStore _plans;
+    private readonly ErasureRunner _erasure;
     private readonly BandKeyDirectory? _bands;
     private readonly ILogger _logger;
     private readonly PiiScanner _pii;
@@ -47,7 +49,8 @@ public sealed partial class RechunkPipeline
         IKeyProvider? keys = null,
         ISubjectIndex? subjects = null,
         IRevisionStore? revisions = null,
-        AuditWriter? audit = null)
+        AuditWriter? audit = null,
+        IErasurePlanStore? plans = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _fingerprinter = fingerprinter ?? throw new ArgumentNullException(nameof(fingerprinter));
@@ -58,6 +61,18 @@ public sealed partial class RechunkPipeline
         _subjects = subjects;
         _revisions = revisions;
         _audit = audit;
+        _plans = plans ?? new InMemoryErasurePlanStore();
+        _erasure = new ErasureRunner(
+            _plans,
+            revisions ?? new InMemoryRevisionStore(),
+            store,
+            deadLetters: null,
+            subjects,
+            _keys,
+            audit,
+            options,
+            TimeProvider.System,
+            _logger);
         _bands = _keys is null ? null : BandKeys.For(_keys);
         options.Validate();
         _pii = new PiiScanner(options.Pii);
@@ -80,6 +95,9 @@ public sealed partial class RechunkPipeline
 
     /// <summary>Subject links, or null when this pipeline was built without an index.</summary>
     internal ISubjectIndex? Subjects => _subjects;
+
+    /// <summary>The key provider this pipeline was built with, or null when ids stay unkeyed.</summary>
+    internal IKeyProvider? Keys => _keys;
 
     public static RechunkPipelineBuilder CreateBuilder() => new();
 

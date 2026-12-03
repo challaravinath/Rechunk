@@ -32,6 +32,7 @@ public static class RechunkBuilderExtensions
         builder.Services.Replace(ServiceDescriptor.Singleton<IAuditLog>(_ => new SqliteAuditLog(options)));
         builder.Services.Replace(ServiceDescriptor.Singleton<IAuditOutbox>(_ => new SqliteAuditOutbox(options)));
         builder.Services.Replace(ServiceDescriptor.Singleton<ISubjectIndex>(_ => new SqliteSubjectIndex(options)));
+        builder.Services.Replace(ServiceDescriptor.Singleton<IErasurePlanStore>(_ => new SqliteErasurePlanStore(options)));
         return builder;
     }
 }

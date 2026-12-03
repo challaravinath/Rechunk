@@ -6,8 +6,8 @@ namespace Rechunk.Storage.SqlServer;
 public static class RechunkBuilderExtensions
 {
     /// <summary>
-    /// Keeps fingerprints, document revisions, dead letters, the audit log, the subject index and wrapped scope keys
-    /// in SQL Server or Azure SQL.
+    /// Keeps fingerprints, document revisions, dead letters, the audit log, the subject index, wrapped scope keys
+    /// and erasure plans in SQL Server or Azure SQL.
     /// </summary>
     public static IRechunkBuilder AddRechunkSqlServer(this IRechunkBuilder builder, string connectionString)
     {
@@ -30,6 +30,7 @@ public static class RechunkBuilderExtensions
         builder.AddSqlServerAudit(options);
         builder.AddSqlServerSubjects(options);
         builder.AddSqlServerWrappedKeys(options);
+        builder.AddSqlServerErasurePlans(options);
         return builder;
     }
 
@@ -81,6 +82,15 @@ public static class RechunkBuilderExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(options);
         builder.Services.Replace(ServiceDescriptor.Singleton<ISubjectIndex>(_ => new SqlServerSubjectIndex(options)));
+        return builder;
+    }
+
+    /// <summary>Erasure plans only. A restarted worker can list the unfinished ones and resume them.</summary>
+    public static IRechunkBuilder AddSqlServerErasurePlans(this IRechunkBuilder builder, SqlServerStorageOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(options);
+        builder.Services.Replace(ServiceDescriptor.Singleton<IErasurePlanStore>(_ => new SqlServerErasurePlanStore(options)));
         return builder;
     }
 
