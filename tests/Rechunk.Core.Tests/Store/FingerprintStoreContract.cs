@@ -969,9 +969,15 @@ public abstract class FingerprintStoreContract : IDisposable
         var originalId = await store.Exact.FindAsync(original.Claims.Single().Scope, original.Claims.Single().ExactHash);
         var nearId = await store.Exact.FindAsync(near.Claims.Single().Scope, near.Claims.Single().ExactHash);
         Assert.Equal(1, (originalId is null ? 0 : 1) + (nearId is null ? 0 : 1));
-        var notHeld = await store.CommitAsync(new CommitRequest(
+
+        // other-exact never held the claim. A committed hash for this same chunk is already final, so a
+        // repeat comes back already committed. If the near duplicate won, the claim was released and there
+        // is nothing left to commit. Either way this call must not add a second chunk.
+        var repeat = await store.CommitAsync(new CommitRequest(
             original.Claims.Single().Scope, original.Decisions[0].Id, original.Claims.Single().ExactHash, "other-exact"));
-        Assert.Equal(CommitStatus.NotHeld, notHeld.Status);
+        Assert.Equal(originalId is null ? CommitStatus.NotHeld : CommitStatus.AlreadyCommitted, repeat.Status);
+        Assert.Equal(originalId, await store.Exact.FindAsync(original.Claims.Single().Scope, original.Claims.Single().ExactHash));
+        Assert.Equal(nearId, await store.Exact.FindAsync(near.Claims.Single().Scope, near.Claims.Single().ExactHash));
     }
 
     [SkippableFact]
