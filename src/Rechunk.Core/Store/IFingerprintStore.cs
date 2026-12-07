@@ -110,6 +110,63 @@ public interface IFingerprintStore
     /// taken over, or already gone. A committed row is never deleted.
     /// </summary>
     ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default);
+
+    /// <summary>
+    /// Claims every request, in order. The result list lines up with the requests. A duplicate of an earlier request
+    /// in the same list is handled the same way as a later call would be. The default calls <see cref="ClaimAsync"/>
+    /// once per request, so a store that does not override this behaves as it does today.
+    /// If one call throws, the earlier claims have finished, the later ones are not started, and the error is a
+    /// <see cref="BatchFailedException{T}"/> whose inner error is the one that call threw.
+    /// </summary>
+    ValueTask<IReadOnlyList<ClaimResult>> ClaimBatchAsync(IReadOnlyList<ClaimRequest> requests, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        return StoreBatches.EachAsync(requests, (request, token) => ClaimAsync(request, token), ct);
+    }
+
+    /// <summary>
+    /// Commits every request, in order. The result list lines up with the requests. The default calls
+    /// <see cref="CommitAsync"/> once per request, including the near duplicate check that commit already does.
+    /// If one call throws, the earlier commits have finished, the later ones are not started, and the error is a
+    /// <see cref="BatchFailedException{T}"/> whose inner error is the one that call threw.
+    /// </summary>
+    ValueTask<IReadOnlyList<CommitResult>> CommitBatchAsync(IReadOnlyList<CommitRequest> requests, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        return StoreBatches.EachAsync(requests, (request, token) => CommitAsync(request, token), ct);
+    }
+
+    /// <summary>
+    /// Looks up near duplicate bands for each fingerprint, in order. The default asks the SimHash index and the
+    /// MinHash index one fingerprint at a time. A fingerprint with no signature for a stage gets an empty list for it.
+    /// </summary>
+    async ValueTask<IReadOnlyList<BandLookup>> LookupBandsBatchAsync(
+        string scope, IReadOnlyList<ChunkFingerprint> fingerprints, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        ArgumentNullException.ThrowIfNull(fingerprints);
+        var results = new BandLookup[fingerprints.Count];
+        for (var i = 0; i < fingerprints.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var fingerprint = fingerprints[i];
+            IReadOnlyList<NearDuplicateMatch> sim = Array.Empty<NearDuplicateMatch>();
+            IReadOnlyList<NearDuplicateMatch> min = Array.Empty<NearDuplicateMatch>();
+            if (fingerprint.HasSimHash)
+            {
+                sim = await SimHash.FindAsync(fingerprint, scope, ct).ConfigureAwait(false);
+            }
+
+            if (fingerprint.HasMinHash)
+            {
+                min = await MinHash.FindAsync(fingerprint, scope, ct).ConfigureAwait(false);
+            }
+
+            results[i] = new BandLookup(sim, min);
+        }
+
+        return results;
+    }
 }
 
 /// <summary>Ask for a hash. Holder is whatever names one piece of work, for example the queue message id.</summary>

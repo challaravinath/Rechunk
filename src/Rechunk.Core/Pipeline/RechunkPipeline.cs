@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -241,7 +242,7 @@ public sealed partial class RechunkPipeline
 
         if (includeNear)
         {
-            var near = await FindNearAsync(effective, fingerprint, null, null, prepared, null, ct).ConfigureAwait(false);
+            var near = await FindNearAsync(effective, fingerprint, null, null, prepared, null, null, ct).ConfigureAwait(false);
             if (near is not null && !(exact is { } o && o == near.Existing))
             {
                 matches.Add(new StoredMatch(id, near.Existing, near.Stage, near.HammingDistance, near.EstimatedJaccard, language));
@@ -305,9 +306,25 @@ public sealed partial class RechunkPipeline
 
         var skipNearDuplicates = _options.OnDuplicate != DuplicatePolicy.Flag;
         var decisions = new List<DedupDecision>(chunks.Count);
-
-        foreach (var chunk in chunks)
+        BandLookup?[]? bandHits = null;
+        if (_store is not null)
         {
+            bandHits = await PrefetchBandsAsync(userScope, chunks, ct).ConfigureAwait(false);
+            if (!_options.DryRun)
+            {
+                var independent = await TryIndependentClaimsAsync(
+                    userScope, chunks, scopeKey, hashVersion, keyVersion, holder, lease, skipNearDuplicates, excluded, bandHits, ct)
+                    .ConfigureAwait(false);
+                if (independent is { } ready)
+                {
+                    return await Finish(ready.Decisions, ready.Languages).ConfigureAwait(false);
+                }
+            }
+        }
+
+        for (var index = 0; index < chunks.Count; index++)
+        {
+            var chunk = chunks[index];
             ct.ThrowIfCancellationRequested();
 
             // every stage and every claim works inside the scope of the chunk's language, so chunks of different
@@ -352,7 +369,7 @@ public sealed partial class RechunkPipeline
             ChunkClaim? claim = null;
 
             // Stages 2 and 3: have we seen something very close to it?
-            var near = await FindNearAsync(scope, fingerprint, dryRunSimHash, dryRunMinHash, chunk, excluded, ct).ConfigureAwait(false);
+            var near = await FindNearAsync(scope, fingerprint, dryRunSimHash, dryRunMinHash, chunk, excluded, bandHits?[index], ct).ConfigureAwait(false);
 
             // A near duplicate that is not embedded stands for the canonical chunk from now on. A flagged one is
             // embedded like any new chunk, so it is stored as itself.
@@ -449,17 +466,192 @@ public sealed partial class RechunkPipeline
             LogMatch(chunk, near.Stage, near.Existing, near.HammingDistance, near.EstimatedJaccard);
         }
 
-        for (var i = 0; i < decisions.Count; i++)
+        return await Finish(decisions, languages).ConfigureAwait(false);
+
+        async ValueTask<DedupReport> Finish(List<DedupDecision> decided, List<string?> decidedLanguages)
         {
-            decisions[i] = decisions[i] with { Language = languages[i] };
+            for (var i = 0; i < decided.Count; i++)
+            {
+                decided[i] = decided[i] with { Language = decidedLanguages[i] };
+            }
+
+            if (scopeKey is { } linkedKey && _subjects is not null && !_options.DryRun)
+            {
+                await SubjectLinker.ApplyAsync(_subjects, userScope, linkedKey, StoredNow(decided), ct).ConfigureAwait(false);
+            }
+
+            return new DedupReport(userScope, _options.DryRun, decided);
+        }
+    }
+
+    // Bands for every chunk that can be looked up, read once before any claim in this pass. A claim does not
+    // write bands, so a later chunk in the same pass sees the same stored neighbours it would have seen on its own.
+    private async ValueTask<BandLookup?[]> PrefetchBandsAsync(string userScope, IReadOnlyList<ChunkInput> chunks, CancellationToken ct)
+    {
+        var hits = new BandLookup?[chunks.Count];
+        var groups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var fingerprints = new ChunkFingerprint?[chunks.Count];
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var chunk = chunks[i];
+            if (chunk.Scan?.Blocked == true)
+            {
+                continue;
+            }
+
+            var language = _options.Language.Resolve(chunk.Language, chunk.Text);
+            var scope = LanguageTags.ScopeFor(userScope, language);
+            fingerprints[i] = _fingerprinter.Compute(chunk.Text);
+            if (!groups.TryGetValue(scope, out var indexes))
+            {
+                indexes = new List<int>();
+                groups[scope] = indexes;
+            }
+
+            indexes.Add(i);
         }
 
-        if (scopeKey is { } linkedKey && _subjects is not null && !_options.DryRun)
+        foreach (var group in groups)
         {
-            await SubjectLinker.ApplyAsync(_subjects, userScope, linkedKey, StoredNow(decisions), ct).ConfigureAwait(false);
+            var batch = new ChunkFingerprint[group.Value.Count];
+            for (var n = 0; n < group.Value.Count; n++)
+            {
+                batch[n] = fingerprints[group.Value[n]]!.Value;
+            }
+
+            var looked = await _store!.LookupBandsBatchAsync(group.Key, batch, ct).ConfigureAwait(false);
+            for (var n = 0; n < group.Value.Count; n++)
+            {
+                hits[group.Value[n]] = looked[n];
+            }
         }
 
-        return new DedupReport(userScope, _options.DryRun, decisions);
+        return hits;
+    }
+
+    // Several chunks that are all new, and not copies of each other, can be claimed together. Anything else goes
+    // back to the one by one path, which has to see each claim before it can decide the next chunk.
+    private async ValueTask<(List<DedupDecision> Decisions, List<string?> Languages)?> TryIndependentClaimsAsync(
+        string userScope,
+        IReadOnlyList<ChunkInput> chunks,
+        ScopeKey? scopeKey,
+        int hashVersion,
+        int keyVersion,
+        string holder,
+        TimeSpan lease,
+        bool skipNearDuplicates,
+        IReadOnlySet<ChunkId>? excluded,
+        BandLookup?[] bandHits,
+        CancellationToken ct)
+    {
+        var slots = new DedupDecision?[chunks.Count];
+        var languages = new List<string?>(chunks.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var plans = new List<(int Index, string Scope, ChunkId Id, ChunkFingerprint Fingerprint, ChunkInput Chunk)>();
+        var overlaySim = _simHashIndex is not null
+            ? new SimHashBandIndex(_options.SimHash.MaxHammingDistance, _bands)
+            : null;
+        var overlayMin = _minHashIndex is not null
+            ? new MinHashLshIndex(_options.MinHash, _bands)
+            : null;
+
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var chunk = chunks[i];
+            var language = _options.Language.Resolve(chunk.Language, chunk.Text);
+            var scope = LanguageTags.ScopeFor(userScope, language);
+            languages.Add(language);
+            if (chunk.Scan?.Blocked == true)
+            {
+                slots[i] = new DedupDecision(chunk, new ChunkId(string.Empty), DedupOutcome.Blocked, null, null);
+                _logger.LogDebug("Chunk {Ordinal} was blocked by the PII policy ({Count} findings)", chunk.Ordinal, chunk.Scan.Hits.Count);
+                continue;
+            }
+
+            var fingerprint = _fingerprinter.Compute(chunk.Text);
+            var id = IdFrom(fingerprint.ExactHash.Span, language, scopeKey);
+            var exact = await _exactIndex.FindAsync(scope, fingerprint.ExactHash, ct).ConfigureAwait(false);
+            if (exact is not null || !seen.Add(id.Value))
+            {
+                return null;
+            }
+
+            var near = await FindNearAsync(scope, fingerprint, overlaySim, overlayMin, chunk, excluded, bandHits[i], ct).ConfigureAwait(false);
+            if (near is not null)
+            {
+                return null;
+            }
+
+            plans.Add((i, scope, id, fingerprint, chunk));
+            AddToNearIndexes(id, scope, fingerprint, overlaySim, overlayMin);
+        }
+
+        if (plans.Count == 0)
+        {
+            return (Materialize(slots), languages);
+        }
+
+        var requests = new ClaimRequest[plans.Count];
+        for (var p = 0; p < plans.Count; p++)
+        {
+            var plan = plans[p];
+            requests[p] = new ClaimRequest(plan.Scope, plan.Id, plan.Fingerprint.ExactHash, holder, lease)
+            {
+                HashVersion = hashVersion,
+                KeyVersion = keyVersion,
+            };
+        }
+
+        IReadOnlyList<ClaimResult> claimed;
+        try
+        {
+            claimed = await _store!.ClaimBatchAsync(requests, ct).ConfigureAwait(false);
+        }
+        catch (BatchFailedException<ClaimResult> failed) when (failed.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(failed.InnerException).Throw();
+            throw;
+        }
+
+        for (var p = 0; p < plans.Count; p++)
+        {
+            var plan = plans[p];
+            var result = claimed[p];
+            if (result.Status == ClaimStatus.InFlight)
+            {
+                slots[plan.Index] = new DedupDecision(plan.Chunk, plan.Id, DedupOutcome.InFlight, MatchStage.Exact, result.Owner);
+                _logger.LogDebug(
+                    "Chunk {Ordinal} is being handled by another worker ({Existing}), try again later",
+                    plan.Chunk.Ordinal, Short(result.Owner.Value));
+                continue;
+            }
+
+            if (!result.Won)
+            {
+                slots[plan.Index] = Repeat(plan.Chunk, plan.Id, MatchStage.Exact, result.Owner, null, null);
+                LogMatch(plan.Chunk, MatchStage.Exact, result.Owner, null, null);
+                continue;
+            }
+
+            var claim = new ChunkClaim(
+                plan.Scope, plan.Id, plan.Fingerprint.ExactHash, holder, plan.Fingerprint,
+                LeaseToken: result.LeaseToken, CheckNearDuplicates: skipNearDuplicates);
+            slots[plan.Index] = new DedupDecision(plan.Chunk, plan.Id, DedupOutcome.Unique, null, null, Claim: claim);
+        }
+
+        return (Materialize(slots), languages);
+
+        static List<DedupDecision> Materialize(DedupDecision?[] decided)
+        {
+            var list = new List<DedupDecision>(decided.Length);
+            foreach (var decision in decided)
+            {
+                list.Add(decision ?? throw new InvalidOperationException("A chunk was left undecided."));
+            }
+
+            return list;
+        }
     }
 
     // A claim is not stored until it is committed. A duplicate of a claim in this same batch waits with it.
@@ -517,6 +709,7 @@ public sealed partial class RechunkPipeline
         MinHashLshIndex? minHashOverlay,
         ChunkInput chunk,
         IReadOnlySet<ChunkId>? excluded,
+        BandLookup? storedBands,
         CancellationToken ct)
     {
         var minHashOn = _minHashIndex is not null && fingerprint.HasMinHash;
@@ -524,7 +717,9 @@ public sealed partial class RechunkPipeline
         // Stage 2: SimHash candidates, closest first.
         if (_simHashIndex is not null && fingerprint.HasSimHash)
         {
-            var found = await _simHashIndex.FindAsync(fingerprint, scope, ct).ConfigureAwait(false);
+            var found = storedBands is { } bands
+                ? bands.SimHash
+                : await _simHashIndex.FindAsync(fingerprint, scope, ct).ConfigureAwait(false);
             IEnumerable<NearDuplicateMatch> all = found;
             if (simHashOverlay is not null)
             {
@@ -561,7 +756,9 @@ public sealed partial class RechunkPipeline
         // Stage 3: MinHash on its own, for what SimHash did not catch.
         if (minHashOn)
         {
-            var found = await _minHashIndex!.FindAsync(fingerprint, scope, ct).ConfigureAwait(false);
+            var found = storedBands is { } bands
+                ? bands.MinHash
+                : await _minHashIndex!.FindAsync(fingerprint, scope, ct).ConfigureAwait(false);
             IEnumerable<NearDuplicateMatch> all = found;
             if (minHashOverlay is not null)
             {

@@ -2,6 +2,11 @@
 
 All notable changes to Rechunk are listed here.
 
+## Unreleased
+
+### Batches on the write path
+`ClaimBatchAsync`, `CommitBatchAsync` and `LookupBandsBatchAsync` take a list and return one result per item, in the same order. The stores that ship with Rechunk run that list as one call after another, so a batch matches the single calls. If one call throws, the earlier ones have finished and the later ones are not started. The ingestor commits the chunks it has just written as one batch. A dedup pass looks up bands for the whole batch once, and claims the chunks that are all new in one batch. A chunk that is a copy of another in the same batch is still decided one at a time, because that decision depends on the claim before it. Native batches for SQLite, Redis and SQL Server are not in this change.
+
 ## 0.5.0 - 2026-12-03
 
 ### Resumable erasure
