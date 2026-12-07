@@ -30,6 +30,11 @@ public static class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--batch-proof")
+        {
+            return await BatchProof.RunAsync(args);
+        }
+
         if (args.Length > 0 && args[0] is "--docs" or "--healthcare" or "--finance" or "--insurance" or "--public")
         {
             return await PublicBench.RunAsync(args);
@@ -370,9 +375,12 @@ public static class Program
         Console.WriteLine("       [--simhash K] [--minhash T] [--pairs N] [--pairs-seed N]");
         Console.WriteLine("       --labeled <pairs.tsv> [--limit N]");
         Console.WriteLine("       --docs | --healthcare | --finance | --insurance | --public");
+        Console.WriteLine("       --batch-proof [--out DIR] [--smoke] [--sample N] [--limit N] [--seed N]");
+        Console.WriteLine("                     [--sizes 1,32,256] [--seeds 1,2,3] [--folder DIR]");
         Console.WriteLine("Sweep runs SimHash 2, 3 and 4 at MinHash 0.85, then MinHash 0.80, 0.85 and 0.90 at SimHash 3.");
         Console.WriteLine("--labeled reads id, sentence1, sentence2, label and keeps at most --limit pairs (8000).");
         Console.WriteLine("--public downloads the pinned public sets into the temp folder and runs every domain.");
+        Console.WriteLine("--batch-proof times single calls against the batch methods. See benchmarks/Rechunk.RealData/README.md.");
     }
 }
 

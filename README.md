@@ -49,7 +49,7 @@ How a chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.md
 
 Each row names the test that checks it. The tests run in one process, against the in-memory store and SQLite, and against Redis and SQL Server when those are configured. A multi-process chaos run of the same guarantees is planned for 0.6.0.
 
-Rows marked contract-tested for 0.5.1 compare a batch with the same calls made one at a time. SQLite, Redis and SQL Server each run a claim batch, a band lookup, and an exact row commit batch as their own batch. A timed proof of these batches is still to come in 0.5.1.
+Rows marked contract-tested for 0.5.1 compare a batch with the same calls made one at a time. SQLite, Redis and SQL Server each run a claim batch, a band lookup, and an exact row commit batch as their own batch. The timed proof is `dotnet run --project benchmarks/Rechunk.RealData -- --batch-proof`. It writes counts and timings to a folder you choose. Those numbers are not in this table yet.
 
 On SQLite, a claim batch and an exact row commit batch each run in one transaction. If a row throws, that row is undone, the rows that already finished are committed, and later rows are not started. The caller gets `BatchFailedException<T>` with those finished results. If the transaction cannot be committed, none of its rows are kept. A band lookup is a read, split so each statement stays within SQLite's variable limit.
 

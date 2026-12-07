@@ -16,6 +16,9 @@ Redis claims a list, and commits a list of exact rows, as one script per chunk o
 ### SQL Server batches
 SQL Server claims a list, and commits a list of exact rows, as one transaction per chunk. The chunk locks scope rows in scope name order, then exact rows in hash order, with UPDLOCK and HOLDLOCK, and only then decides the rows. The accepted rows are written by one command. They travel as JSON, so the command does not add a parameter per column and stays under the 2100 parameter limit. Two batch writers that lock in that order do not deadlock. A single claim locks its scope and then its hash, and a single commit locks only its hash. Results stay in order, from the same clock reading, with the same lease and the same lease token as one call at a time. If a row fails, that row is not written, later rows are not started, and the rows already decided are committed. `BatchFailedException<T>` carries those finished results. If the transaction cannot be committed, that chunk is rolled back and its rows are not in the finished list. A retry sees the rows that landed and ends in the same place as a run that did not fail. SQL Server does not keep a migrating flag, so a batch does not refuse a scope for that reason. A hash version that does not match the scope is refused, and the rows before it stay. A band lookup reads its key lists in one statement per chunk. The commit the ingestor makes still checks near duplicates one chunk at a time. This change does not time the batches. That measurement is still to come.
 
+### Batch proof
+`benchmarks/Rechunk.RealData --batch-proof` times the batch write path against single calls on the pinned dotnet/docs sample, checks the rows, and writes the counts to a folder you choose rather than into docs/benchmarks.
+
 ## 0.5.0 - 2026-12-03
 
 ### Resumable erasure
