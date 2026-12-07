@@ -36,6 +36,16 @@ public class BackedFingerprintStore : IFingerprintStore, IMigratableFingerprints
         return _backend.ClaimAsync(request, _time.GetUtcNow(), ct);
     }
 
+    /// <summary>
+    /// One clock reading for the whole list, then each request in order. A clock that stays still gives the same
+    /// lease ends as calling <see cref="ClaimAsync"/> once per request.
+    /// </summary>
+    public ValueTask<IReadOnlyList<ClaimResult>> ClaimBatchAsync(IReadOnlyList<ClaimRequest> requests, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        return _backend.ClaimBatchAsync(requests, _time.GetUtcNow(), ct);
+    }
+
     public ValueTask<bool> TryRenewLeaseAsync(RenewLeaseRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -155,6 +165,22 @@ public class BackedFingerprintStore : IFingerprintStore, IMigratableFingerprints
     {
         ArgumentNullException.ThrowIfNull(claim);
         return _backend.RemoveExpiredClaimAsync(claim, now, ct);
+    }
+
+    public async ValueTask<IReadOnlyList<BandLookup>> LookupBandsBatchAsync(
+        string scope, IReadOnlyList<ChunkFingerprint> fingerprints, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        ArgumentNullException.ThrowIfNull(fingerprints);
+        var sim = await _simHash.FindManyAsync(scope, fingerprints, ct).ConfigureAwait(false);
+        var min = await _minHash.FindManyAsync(scope, fingerprints, ct).ConfigureAwait(false);
+        var results = new BandLookup[fingerprints.Count];
+        for (var i = 0; i < fingerprints.Count; i++)
+        {
+            results[i] = new BandLookup(sim[i], min[i]);
+        }
+
+        return results;
     }
 
     private IMigratableFingerprints Migration =>

@@ -52,7 +52,7 @@ SQL Server and Azure SQL parity in `Rechunk.Storage.SqlServer`: fingerprints, re
 - Continues multi-targeting net10.0 (primary) and net8.0 for callers still transitioning off .NET 8.
 
 ### 0.5.1 Store batching and same-run benchmarks
-- Optional store batching (TryClaimBatchAsync, CommitBatchAsync, LookupBandsBatchAsync) for SQL Server, Redis, and SQLite.
+- `ClaimBatchAsync`, `CommitBatchAsync` and `LookupBandsBatchAsync` are on the store. The in memory store, SQLite, Redis and SQL Server run a batch as one call after another. Native batches for SQLite, then Redis and SQL Server, are still to come, then a proof run.
 - Multi-iteration benchmarks comparing all four stores within the same CI run, reporting median, p95, and runner specs.
 
 ### 0.6.0 Real-process chaos runner and shared invariant checker

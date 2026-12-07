@@ -77,8 +77,48 @@ public sealed class BandedMinHashIndex : IMinHashIndex
         CheckLength(signature.Span);
 
         var entries = await _storage.QueryAsync(scope, BandKind.MinHash, Keys(scope, signature.Span), ct).ConfigureAwait(false);
-        var found = new List<NearDuplicateMatch>();
+        return Rank(ReadMatches(scope, entries, signature));
+    }
 
+    internal async ValueTask<IReadOnlyList<IReadOnlyList<NearDuplicateMatch>>> FindManyAsync(
+        string scope, IReadOnlyList<ChunkFingerprint> fingerprints, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(fingerprints);
+        var results = new IReadOnlyList<NearDuplicateMatch>[fingerprints.Count];
+        Array.Fill<IReadOnlyList<NearDuplicateMatch>>(results, Array.Empty<NearDuplicateMatch>());
+        var pending = new List<int>();
+        var keySets = new List<IReadOnlyList<BandKey>>();
+        for (var i = 0; i < fingerprints.Count; i++)
+        {
+            if (!fingerprints[i].HasMinHash)
+            {
+                results[i] = Array.Empty<NearDuplicateMatch>();
+                continue;
+            }
+
+            CheckLength(fingerprints[i].MinHash.Span);
+            pending.Add(i);
+            keySets.Add(Keys(scope, fingerprints[i].MinHash.Span));
+        }
+
+        if (pending.Count == 0)
+        {
+            return results;
+        }
+
+        var pages = await _storage.QueryBatchAsync(scope, BandKind.MinHash, keySets, ct).ConfigureAwait(false);
+        for (var n = 0; n < pending.Count; n++)
+        {
+            var index = pending[n];
+            results[index] = Rank(ReadMatches(scope, pages[n], fingerprints[index].MinHash));
+        }
+
+        return results;
+    }
+
+    private List<NearDuplicateMatch> ReadMatches(string scope, IReadOnlyList<BandEntry> entries, ReadOnlyMemory<uint> signature)
+    {
+        var found = new List<NearDuplicateMatch>();
         foreach (var entry in entries)
         {
             var payload = Open(scope, entry.Id, entry.Payload);
@@ -92,11 +132,14 @@ public sealed class BandedMinHashIndex : IMinHashIndex
             }
         }
 
-        return found
+        return found;
+    }
+
+    private static IReadOnlyList<NearDuplicateMatch> Rank(List<NearDuplicateMatch> found) =>
+        found
             .OrderByDescending(m => m.EstimatedJaccard)
             .ThenBy(m => m.Existing.Value, StringComparer.Ordinal)
             .ToList();
-    }
 
     public async ValueTask<double?> EstimateJaccardAsync(
         string scope, ChunkId id, ReadOnlyMemory<uint> signature, CancellationToken ct = default)

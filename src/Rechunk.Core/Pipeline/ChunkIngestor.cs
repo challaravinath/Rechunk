@@ -330,9 +330,9 @@ public sealed class ChunkIngestor
             {
                 var written = await WithLeaseRenewalAsync(
                     report.Claims, token => WriteAsync(request, scope, todo, deadLetters, token), ct).ConfigureAwait(false);
-                foreach (var decision in written)
+                var committed = await CommitWrittenAsync(request, scope, written, deadLetters, ct).ConfigureAwait(false);
+                foreach (var (decision, status) in committed)
                 {
-                    var status = await CommitAsync(request, scope, decision, deadLetters, ct).ConfigureAwait(false);
                     if (status is null)
                     {
                         continue;
@@ -458,24 +458,54 @@ public sealed class ChunkIngestor
             return settled;
         }
 
+        var ready = new List<ChunkClaim>();
         foreach (var claim in report.Claims.Where(c => c.AliasOf is not null))
         {
             if (committedIds.Contains(claim.AliasOf!.Value.Value))
             {
-                try
-                {
-                    await store.CommitAsync(claim.ToCommit(), CancellationToken.None).ConfigureAwait(false);
-                    settled.Add(claim.Id.Value);
-                    continue;
-                }
-                catch (Exception ex)
-                {
-                    // nothing is lost: the claim is given back below and the next run looks at the chunk again
-                    _logger.LogWarning("Could not commit the claim for chunk {Chunk}: {Error}", Short(claim.Id.Value), ex.GetType().Name);
-                }
+                ready.Add(claim);
             }
+            else
+            {
+                await ReleaseAllAsync(new[] { claim }).ConfigureAwait(false);
+            }
+        }
 
-            await ReleaseAllAsync(new[] { claim }).ConfigureAwait(false);
+        var index = 0;
+        while (index < ready.Count)
+        {
+            var slice = ready.GetRange(index, ready.Count - index);
+            try
+            {
+                await store.CommitBatchAsync(slice.Select(c => c.ToCommit()).ToList(), CancellationToken.None).ConfigureAwait(false);
+                foreach (var claim in slice)
+                {
+                    settled.Add(claim.Id.Value);
+                }
+
+                break;
+            }
+            catch (BatchFailedException<CommitResult> failed)
+            {
+                var error = failed.InnerException ?? failed;
+                for (var i = 0; i < failed.Completed.Count; i++)
+                {
+                    settled.Add(slice[i].Id.Value);
+                }
+
+                var failedAt = failed.Completed.Count;
+                _logger.LogWarning(
+                    "Could not commit the claim for chunk {Chunk}: {Error}",
+                    Short(slice[failedAt].Id.Value), error.GetType().Name);
+                await ReleaseAllAsync(new[] { slice[failedAt] }).ConfigureAwait(false);
+                index += failedAt + 1;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Could not commit the claim for chunk {Chunk}: {Error}", Short(slice[0].Id.Value), ex.GetType().Name);
+                await ReleaseAllAsync(new[] { slice[0] }).ConfigureAwait(false);
+                index++;
+            }
         }
 
         return settled;
@@ -697,40 +727,100 @@ public sealed class ChunkIngestor
         return written;
     }
 
-    // Commits one claim. Null means it gave up (a dead letter was written), otherwise the status of the commit.
-    private async ValueTask<CommitResult?> CommitAsync(
-        IngestRequest request, string scope, DedupDecision decision, List<DeadLetter> deadLetters, CancellationToken ct)
+    // Commits the chunks whose vectors are already written. One batch when the store accepts the whole list, and the
+    // old per chunk retry when a call in that list throws, so a later chunk is not stuck behind an earlier failure.
+    private async ValueTask<List<(DedupDecision Decision, CommitResult? Result)>> CommitWrittenAsync(
+        IngestRequest request, string scope, List<DedupDecision> written, List<DeadLetter> deadLetters, CancellationToken ct)
     {
         var store = _pipeline.Store;
-        if (store is null || decision.Claim is null)
+        var items = new List<PendingCommit>(written.Count);
+        foreach (var decision in written)
         {
-            return new CommitResult(CommitStatus.Committed);
-        }
+            if (store is null || decision.Claim is null)
+            {
+                items.Add(PendingCommit.Finished(decision, new CommitResult(CommitStatus.Committed)));
+                continue;
+            }
 
-        var commit = decision.Claim.ToCommit();
-        if (request.NearExclude is { Count: > 0 })
-        {
-            commit = commit with { NearExclude = request.NearExclude };
+            var commit = decision.Claim.ToCommit();
+            if (request.NearExclude is { Count: > 0 })
+            {
+                commit = commit with { NearExclude = request.NearExclude };
+            }
+
+            items.Add(PendingCommit.Open(decision, commit));
         }
 
         var max = _options.Failures.MaxAttempts;
-        Exception? last = null;
-        for (var attempt = 1; attempt <= max; attempt++)
+        while (items.Exists(item => !item.Done && item.Attempts < max))
         {
+            var ready = items.Where(item => !item.Done && item.Attempts < max).ToList();
+            await Pause(ready[0].Attempts + 1, ct).ConfigureAwait(false);
             try
             {
-                await Pause(attempt, ct).ConfigureAwait(false);
-                return await store.CommitAsync(commit, ct).ConfigureAwait(false);
+                var results = await store!.CommitBatchAsync(ready.Select(item => item.Commit!).ToList(), ct).ConfigureAwait(false);
+                for (var i = 0; i < ready.Count; i++)
+                {
+                    ready[i].Result = results[i];
+                    ready[i].Done = true;
+                }
             }
             catch (Exception ex) when (!IsCancelled(ex, ct))
             {
-                last = ex;
+                var completed = 0;
+                var error = ex;
+                if (ex is BatchFailedException<CommitResult> failed)
+                {
+                    for (var i = 0; i < failed.Completed.Count; i++)
+                    {
+                        ready[i].Result = failed.Completed[i];
+                        ready[i].Done = true;
+                    }
+
+                    completed = failed.Completed.Count;
+                    error = failed.InnerException ?? ex;
+                }
+
+                if (completed >= ready.Count)
+                {
+                    continue;
+                }
+
+                var failedItem = ready[completed];
+                failedItem.Attempts++;
+                failedItem.Error = error;
+                while (!failedItem.Done && failedItem.Attempts < max)
+                {
+                    await Pause(failedItem.Attempts + 1, ct).ConfigureAwait(false);
+                    try
+                    {
+                        failedItem.Result = await store!.CommitAsync(failedItem.Commit!, ct).ConfigureAwait(false);
+                        failedItem.Done = true;
+                    }
+                    catch (Exception one) when (!IsCancelled(one, ct))
+                    {
+                        failedItem.Attempts++;
+                        failedItem.Error = one;
+                    }
+                }
             }
         }
 
-        // The vector is written already. Writing it again later is harmless because the id comes from the text.
-        await GiveUpAsync(request, scope, decision, DeadLetterStage.Commit, last!, max, deadLetters).ConfigureAwait(false);
-        return null;
+        var output = new List<(DedupDecision, CommitResult?)>(items.Count);
+        foreach (var item in items)
+        {
+            if (!item.Done)
+            {
+                await GiveUpAsync(request, scope, item.Decision, DeadLetterStage.Commit, item.Error!, max, deadLetters).ConfigureAwait(false);
+                output.Add((item.Decision, null));
+            }
+            else
+            {
+                output.Add((item.Decision, item.Result));
+            }
+        }
+
+        return output;
     }
 
     // The vector was written before the commit. A loser must not leave that vector behind, because the chunk is not stored.
@@ -943,4 +1033,31 @@ public sealed class ChunkIngestor
     private static bool IsCancelled(Exception ex, CancellationToken ct) => ex is OperationCanceledException && ct.IsCancellationRequested;
 
     private static string Short(string value) => value.Length <= 8 ? value : value[..8];
+
+    private sealed class PendingCommit
+    {
+        private PendingCommit(DedupDecision decision, CommitRequest? commit, bool done, CommitResult? result)
+        {
+            Decision = decision;
+            Commit = commit;
+            Done = done;
+            Result = result;
+        }
+
+        public DedupDecision Decision { get; }
+
+        public CommitRequest? Commit { get; }
+
+        public int Attempts { get; set; }
+
+        public Exception? Error { get; set; }
+
+        public CommitResult? Result { get; set; }
+
+        public bool Done { get; set; }
+
+        public static PendingCommit Open(DedupDecision decision, CommitRequest commit) => new(decision, commit, false, null);
+
+        public static PendingCommit Finished(DedupDecision decision, CommitResult result) => new(decision, null, true, result);
+    }
 }

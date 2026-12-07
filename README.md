@@ -49,6 +49,8 @@ How a chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.md
 
 Each row names the test that checks it. The tests run in one process, against the in-memory store and SQLite, and against Redis and SQL Server when those are configured. A multi-process chaos run of the same guarantees is planned for 0.6.0.
 
+Rows marked contract-tested for 0.5.1 compare a batch with the same calls made one at a time. Every store runs that batch as one call after another. Faster batches inside SQLite, Redis and SQL Server, and a proof run of those batches, are still to come in 0.5.1.
+
 | Guarantee | Tests | Level |
 | --- | --- | --- |
 | No double commits | `Many_parallel_claimers_of_one_hash_give_exactly_one_winner`, `Committing_twice_is_harmless`, `Concurrent_SimHash_near_duplicates_leave_one_committed_chunk` | Integration-tested (0.5.0) |
@@ -58,6 +60,9 @@ Each row names the test that checks it. The tests run in one process, against th
 | The audit log holds no raw PII | `A_finding_is_audited_by_type_and_span_and_the_value_is_not_in_the_trail`, `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | Integration-tested (0.5.0) |
 | A blocked chunk is reported to the caller and is not stored | `The_ingestor_reports_a_blocked_chunk_and_does_not_embed_it`, `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | Integration-tested (0.5.0) |
 | A receipt verifies after the scope key is rotated | `A_receipt_signed_with_v1_verifies_after_the_scope_key_rotates_to_v2` | Integration-tested (0.5.0) |
+| A batch of claims, commits or band lookups stores the same rows and returns the same outcomes as the same calls made one at a time, including a duplicate inside the batch, a hash another worker already holds, a lease that has expired, and a chunk the PII policy blocked | `A_batch_of_new_claims_matches_the_same_claims_made_one_at_a_time`, `A_duplicate_inside_a_claim_batch_matches_two_single_claims`, `A_batch_claim_of_a_hash_another_worker_holds_matches_a_single_claim`, `A_batch_claim_after_the_lease_ends_matches_a_single_takeover`, `A_batch_of_commits_matches_the_same_commits_made_one_at_a_time`, `A_band_lookup_for_several_fingerprints_matches_looking_them_up_one_at_a_time`, `An_ingest_of_several_chunks_matches_ingesting_them_one_at_a_time` | Contract-tested (0.5.1) |
+| A batch that fails partway through does not commit a chunk that was never claimed, and every claim it leaves can be cleared by the expired-claim sweep. Retrying ends at the same rows as a run that did not fail | `A_claim_batch_that_fails_partway_leaves_claims_the_sweep_can_clear_and_a_retry_finishes`, `A_commit_batch_that_fails_partway_leaves_no_commit_without_a_claim_and_a_retry_finishes` | Contract-tested (0.5.1) |
+| Workers that claim and commit in a batch and workers that call them one at a time can race on the same chunks, and each hash still ends with one committed chunk | `Batch_and_single_call_workers_racing_leave_one_committed_chunk_per_hash` | Contract-tested (0.5.1) |
 
 ## Benchmarks
 
