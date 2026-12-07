@@ -121,4 +121,4 @@ Rows already stored in SQLite, Redis, or memory are not copied over. There is no
 
 ## Speed
 
-On the 400 file dotnet/docs run, SQL Server committed each new chunk on its own and finished at 148 chunks per second. SQLite did 2,131 and Redis did 2,867 on the same machine. The dedup counts matched across the stores. The gap is those row-by-row commits. Batching them is planned. That run was a local SQL Server developer edition, not Azure SQL. The write-up is in [benchmarks/docs-stores.md](benchmarks/docs-stores.md).
+On the 400 file dotnet/docs run, SQL Server committed each new chunk on its own and finished at 148 chunks per second. SQLite did 2,131 and Redis did 2,867 on the same machine. The dedup counts matched across the stores. The gap is those row-by-row commits. A claim batch, an exact commit batch, and a band lookup now run as their own commands. This change does not time that. The proof run is what reports it. That run was a local SQL Server developer edition, not Azure SQL. The write-up is in [benchmarks/docs-stores.md](benchmarks/docs-stores.md).
