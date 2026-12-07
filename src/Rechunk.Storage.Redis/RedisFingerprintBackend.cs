@@ -9,8 +9,11 @@ namespace Rechunk.Storage.Redis;
 ///
 /// Times (the lease) are written as milliseconds from the clock of the worker that claims, so the workers should
 /// have clocks that agree to within a good bit less than the lease.
+///
+/// A claim batch and an exact commit batch run as one script per chunk of one scope. A band lookup runs as one
+/// script per chunk of keys, then one read of the payloads. A row that fails does not undo the rows already written.
 /// </summary>
-public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFingerprints
+public sealed partial class RedisFingerprintBackend : IFingerprintBackend, IMigratableFingerprints
 {
     // Replies: status code, owner, lease end in unix ms. The codes are the ClaimStatus values.
     private const string ClaimScript = """
@@ -325,6 +328,7 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         request.CheckVersions();
         var until = (now + request.Lease).ToUnixTimeMilliseconds();
         var hashHex = Convert.ToHexString(request.ExactHash.Span).ToLowerInvariant();
+        RedisRoundTrips.Note();
         var reply = (RedisResult[])(await Db.ScriptEvaluateAsync(
             ClaimScript,
             [_keys.Exact(request.Scope, request.ExactHash.Span), _keys.ScopeVersion(request.Scope), _keys.TextIds(request.Scope)],
@@ -370,10 +374,12 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
     {
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
+        RedisRoundTrips.Note();
         await RedisKeyedMigration.ThrowIfBusyAsync(Db, _keys, request.Scope).ConfigureAwait(false);
 
         var owner = (request.AliasOf ?? request.Id).Value;
         var hashHex = Convert.ToHexString(request.ExactHash.Span).ToLowerInvariant();
+        RedisRoundTrips.Note();
         var reply = await Db.ScriptEvaluateAsync(
             CommitScript,
             [_keys.Exact(request.Scope, request.ExactHash.Span), _keys.Owned(request.Scope, owner)],
@@ -745,6 +751,7 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
 
         var db = Db;
         var sets = keys.Select(k => _keys.Band(scope, kind, k)).ToArray();
+        RedisRoundTrips.Note();
         var ids = await db.SetCombineAsync(SetOperation.Union, sets).ConfigureAwait(false);
         if (ids.Length == 0)
         {
@@ -752,6 +759,7 @@ public sealed class RedisFingerprintBackend : IFingerprintBackend, IMigratableFi
         }
 
         var names = ids.Select(i => (string)i!).ToArray();
+        RedisRoundTrips.Note();
         var payloads = await db.StringGetAsync(names.Select(n => _keys.Entry(scope, kind, n)).ToArray()).ConfigureAwait(false);
 
         var found = new List<BandEntry>(names.Length);
