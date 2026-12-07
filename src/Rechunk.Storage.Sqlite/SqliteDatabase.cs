@@ -406,7 +406,10 @@ internal sealed class SqliteDatabase
 
     public SqliteConnection Open()
     {
-        var connection = new SqliteConnection(_connectionString);
+        // The counting connection is only for a test that is measuring statements. Callers otherwise get the normal one.
+        SqliteConnection connection = SqliteCommandCounter.IsActive
+            ? new CountingSqliteConnection(_connectionString)
+            : new SqliteConnection(_connectionString);
         connection.Open();
 
         // the first caller creates the tables and everybody else waits for that before they use the database

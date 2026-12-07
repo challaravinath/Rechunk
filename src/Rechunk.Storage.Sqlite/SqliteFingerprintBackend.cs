@@ -5,11 +5,13 @@ namespace Rechunk.Storage.Sqlite;
 /// <summary>
 /// The fingerprint backend on a SQLite file. Claims, commits and releases each run in one write transaction, so
 /// several processes that open the same file get the same exactly-one-winner behavior as the other backends.
+/// A claim batch and an exact commit batch each run in one transaction. A band lookup is read in chunks
+/// that stay within SQLite's variable limit.
 /// Use a file path in the connection string. A plain in memory database is private to one connection and can not be shared.
 /// SQLite lets one writer in at a time, which is fine for a single machine or a modest worker pool and is not meant
 /// for a large fleet (use the Redis backend or your own SQL one for that).
 /// </summary>
-public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableFingerprints
+public sealed partial class SqliteFingerprintBackend : IFingerprintBackend, IMigratableFingerprints
 {
     private readonly SqliteDatabase _db;
     private readonly SqliteKeyedMigration _migration;
@@ -34,45 +36,11 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
         request.CheckVersions();
-        var until = now + request.Lease;
-        var freshToken = LeaseTokens.New();
 
         var result = _db.InTransaction(connection =>
         {
-            SqliteKeyedMigration.ThrowIfBusy(connection, request.Scope);
-            EnsureScope(connection, request);
-            var row = ReadRow(connection, request.Scope, request.ExactHash.Span);
-            if (row is null)
-            {
-                Write(connection, "INSERT", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, freshToken);
-                return new ClaimResult(ClaimStatus.Claimed, request.Id, until, freshToken);
-            }
-
-            var current = row.Value;
-            if (current.HashVersion != request.HashVersion || current.KeyVersion != request.KeyVersion)
-            {
-                throw new MixedHashVersionException(request.Scope, current.HashVersion, current.KeyVersion, request.HashVersion, request.KeyVersion);
-            }
-
-            if (current.Committed)
-            {
-                return new ClaimResult(ClaimStatus.AlreadyCommitted, new ChunkId(current.Chunk));
-            }
-
-            if (current.Holder == request.Holder && current.Chunk == request.Id.Value)
-            {
-                var token = string.IsNullOrEmpty(current.LeaseToken) ? freshToken : current.LeaseToken;
-                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, token);
-                return new ClaimResult(ClaimStatus.Renewed, request.Id, until, token);
-            }
-
-            if (current.LeaseUntil <= now.UtcTicks)
-            {
-                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, request.Id.Value, false, request.Holder, until, request.HashVersion, request.KeyVersion, request.Id.Value, freshToken);
-                return new ClaimResult(ClaimStatus.TakenOver, request.Id, until, freshToken);
-            }
-
-            return new ClaimResult(ClaimStatus.InFlight, new ChunkId(current.Chunk), new DateTimeOffset(current.LeaseUntil, TimeSpan.Zero));
+            using var rows = new ExactRows(connection);
+            return rows.Claim(request, now);
         });
 
         return ValueTask.FromResult(result);
@@ -82,30 +50,11 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
     {
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
-        var owner = (request.AliasOf ?? request.Id).Value;
 
         var result = _db.InTransaction(connection =>
         {
-            SqliteKeyedMigration.ThrowIfBusy(connection, request.Scope);
-            var row = ReadRow(connection, request.Scope, request.ExactHash.Span);
-            if (row is null)
-            {
-                return CommitStatus.NotHeld;
-            }
-
-            var current = row.Value;
-            if (current.Committed)
-            {
-                return current.Chunk == owner ? CommitStatus.AlreadyCommitted : CommitStatus.NotHeld;
-            }
-
-            if (current.Holder == request.Holder && current.Chunk == request.Id.Value && LeaseTokens.Matches(current.LeaseToken, request.LeaseToken))
-            {
-                Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId, string.Empty);
-                return CommitStatus.Committed;
-            }
-
-            return CommitStatus.NotHeld;
+            using var rows = new ExactRows(connection);
+            return rows.Commit(request);
         });
 
         return ValueTask.FromResult(result);
@@ -127,8 +76,9 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
         // That read opens its own connection. In WAL mode a reader can see the last commit while this write lock is held.
         var result = _db.InTransaction(connection =>
         {
+            using var rows = new ExactRows(connection);
             SqliteKeyedMigration.ThrowIfBusy(connection, request.Scope);
-            var row = ReadRow(connection, request.Scope, request.ExactHash.Span);
+            var row = rows.Read(request.Scope, request.ExactHash.Span);
             if (row is null)
             {
                 return new CommitResult(CommitStatus.NotHeld);
@@ -162,7 +112,7 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
                 return new CommitResult(CommitStatus.NearDuplicate, winner.Existing, winner.Stage);
             }
 
-            Write(connection, "UPDATE", request.Scope, request.ExactHash.Span, owner, true, string.Empty, default, current.HashVersion, current.KeyVersion, current.TextId, string.Empty);
+            rows.MarkCommitted(request.Scope, request.ExactHash.Span, owner, current.TextId);
             WriteBands(connection, request.Scope, simHash, minHash);
             return new CommitResult(CommitStatus.Committed);
         });
@@ -478,58 +428,6 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
 
     private readonly record struct Row(string Chunk, bool Committed, string Holder, long LeaseUntil, int HashVersion, int KeyVersion, string TextId, string LeaseToken);
 
-    private static void EnsureScope(SqliteConnection connection, ClaimRequest request)
-    {
-        using var read = connection.CreateCommand();
-        read.CommandText = "SELECT hash_version, key_version FROM rechunk_scope_hash WHERE scope = $scope";
-        read.Parameters.AddWithValue("$scope", request.Scope);
-        using (var reader = read.ExecuteReader())
-        {
-            if (reader.Read())
-            {
-                var hashVersion = reader.GetInt32(0);
-                var keyVersion = reader.GetInt32(1);
-                if (hashVersion != request.HashVersion || keyVersion != request.KeyVersion)
-                {
-                    throw new MixedHashVersionException(request.Scope, hashVersion, keyVersion, request.HashVersion, request.KeyVersion);
-                }
-
-                return;
-            }
-        }
-
-        using var any = connection.CreateCommand();
-        any.CommandText = "SELECT hash_version, key_version FROM rechunk_exact WHERE scope = $scope LIMIT 1";
-        any.Parameters.AddWithValue("$scope", request.Scope);
-        using (var reader = any.ExecuteReader())
-        {
-            if (reader.Read())
-            {
-                var hashVersion = reader.GetInt32(0);
-                var keyVersion = reader.GetInt32(1);
-                if (hashVersion != request.HashVersion || keyVersion != request.KeyVersion)
-                {
-                    throw new MixedHashVersionException(request.Scope, hashVersion, keyVersion, request.HashVersion, request.KeyVersion);
-                }
-
-                InsertScope(connection, request.Scope, hashVersion, keyVersion);
-                return;
-            }
-        }
-
-        InsertScope(connection, request.Scope, request.HashVersion, request.KeyVersion);
-    }
-
-    private static void InsertScope(SqliteConnection connection, string scope, int hashVersion, int keyVersion)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO rechunk_scope_hash (scope, hash_version, key_version) VALUES ($scope, $hash, $key)";
-        command.Parameters.AddWithValue("$scope", scope);
-        command.Parameters.AddWithValue("$hash", hashVersion);
-        command.Parameters.AddWithValue("$key", keyVersion);
-        command.ExecuteNonQuery();
-    }
-
     private static bool DeletePending(SqliteConnection connection, CommitRequest request)
     {
         using var command = connection.CreateCommand();
@@ -581,56 +479,5 @@ public sealed class SqliteFingerprintBackend : IFingerprintBackend, IMigratableF
             value.Value = unchecked((long)k.Key);
             key.ExecuteNonQuery();
         }
-    }
-
-    private static Row? ReadRow(SqliteConnection connection, string scope, ReadOnlySpan<byte> hash)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT chunk, committed, holder, lease_until, hash_version, key_version, text_id, lease_token
-            FROM rechunk_exact WHERE scope = $scope AND hash = $hash
-            """;
-        command.Parameters.AddWithValue("$scope", scope);
-        command.Parameters.AddWithValue("$hash", hash.ToArray());
-        using var reader = command.ExecuteReader();
-        return reader.Read()
-            ? new Row(
-                reader.GetString(0),
-                reader.GetInt64(1) != 0,
-                reader.GetString(2),
-                reader.GetInt64(3),
-                reader.GetInt32(4),
-                reader.GetInt32(5),
-                reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
-                reader.IsDBNull(7) ? string.Empty : reader.GetString(7))
-            : null;
-    }
-
-    private static void Write(
-        SqliteConnection connection, string verb, string scope, ReadOnlySpan<byte> hash, string chunk, bool committed, string holder, DateTimeOffset until,
-        int hashVersion, int keyVersion, string textId, string leaseToken)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = verb == "INSERT"
-            ? """
-              INSERT INTO rechunk_exact (scope, hash, chunk, committed, holder, lease_until, hash_version, key_version, text_id, lease_token)
-              VALUES ($scope, $hash, $chunk, $committed, $holder, $lease, $hashVersion, $keyVersion, $text, $token)
-              """
-            : """
-              UPDATE rechunk_exact
-              SET chunk = $chunk, committed = $committed, holder = $holder, lease_until = $lease, text_id = $text, lease_token = $token
-              WHERE scope = $scope AND hash = $hash
-              """;
-        command.Parameters.AddWithValue("$scope", scope);
-        command.Parameters.AddWithValue("$hash", hash.ToArray());
-        command.Parameters.AddWithValue("$chunk", chunk);
-        command.Parameters.AddWithValue("$committed", committed ? 1 : 0);
-        command.Parameters.AddWithValue("$holder", holder);
-        command.Parameters.AddWithValue("$lease", until == default ? 0L : until.UtcTicks);
-        command.Parameters.AddWithValue("$hashVersion", hashVersion);
-        command.Parameters.AddWithValue("$keyVersion", keyVersion);
-        command.Parameters.AddWithValue("$text", textId);
-        command.Parameters.AddWithValue("$token", leaseToken);
-        command.ExecuteNonQuery();
     }
 }
