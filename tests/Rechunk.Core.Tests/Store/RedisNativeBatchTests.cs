@@ -432,7 +432,7 @@ public sealed class RedisNativeBatchTests : IDisposable
             {
                 await RaceAsync(seed);
             }
-            catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
+            catch (Exception ex) when (ex is not Xunit.Sdk.XunitException and not Xunit.SkipException)
             {
                 throw new InvalidOperationException("seed " + seed, ex);
             }
