@@ -60,8 +60,47 @@ public sealed class BandedSimHashIndex : INearDuplicateIndex
         ChunkFingerprint fingerprint, string scope, CancellationToken ct = default)
     {
         var entries = await _storage.QueryAsync(scope, BandKind.SimHash, Keys(scope, fingerprint.SimHash), ct).ConfigureAwait(false);
-        var found = new List<NearDuplicateMatch>();
+        return Rank(ReadMatches(scope, entries, fingerprint));
+    }
 
+    internal async ValueTask<IReadOnlyList<IReadOnlyList<NearDuplicateMatch>>> FindManyAsync(
+        string scope, IReadOnlyList<ChunkFingerprint> fingerprints, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(fingerprints);
+        var results = new IReadOnlyList<NearDuplicateMatch>[fingerprints.Count];
+        Array.Fill<IReadOnlyList<NearDuplicateMatch>>(results, Array.Empty<NearDuplicateMatch>());
+        var pending = new List<int>();
+        var keySets = new List<IReadOnlyList<BandKey>>();
+        for (var i = 0; i < fingerprints.Count; i++)
+        {
+            if (!fingerprints[i].HasSimHash)
+            {
+                results[i] = Array.Empty<NearDuplicateMatch>();
+                continue;
+            }
+
+            pending.Add(i);
+            keySets.Add(Keys(scope, fingerprints[i].SimHash));
+        }
+
+        if (pending.Count == 0)
+        {
+            return results;
+        }
+
+        var pages = await _storage.QueryBatchAsync(scope, BandKind.SimHash, keySets, ct).ConfigureAwait(false);
+        for (var n = 0; n < pending.Count; n++)
+        {
+            var index = pending[n];
+            results[index] = Rank(ReadMatches(scope, pages[n], fingerprints[index]));
+        }
+
+        return results;
+    }
+
+    private List<NearDuplicateMatch> ReadMatches(string scope, IReadOnlyList<BandEntry> entries, ChunkFingerprint fingerprint)
+    {
+        var found = new List<NearDuplicateMatch>();
         foreach (var entry in entries)
         {
             var payload = Open(scope, entry.Id, entry.Payload);
@@ -76,11 +115,14 @@ public sealed class BandedSimHashIndex : INearDuplicateIndex
             }
         }
 
-        return found
+        return found;
+    }
+
+    private static IReadOnlyList<NearDuplicateMatch> Rank(List<NearDuplicateMatch> found) =>
+        found
             .OrderBy(m => m.HammingDistance)
             .ThenBy(m => m.Existing.Value, StringComparer.Ordinal)
             .ToList();
-    }
 
     private BandKey[] Keys(string scope, ulong simHash)
     {
