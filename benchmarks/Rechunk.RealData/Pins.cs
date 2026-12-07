@@ -13,6 +13,12 @@ public static class Pins
 
     public const string DocsOldDate = "2026-11-06";
 
+    public const string DocsLicense = "CC-BY-4.0";
+
+    public const string DocsLicenseName = "Creative Commons Attribution 4.0 International";
+
+    public const string DocsLicenseUrl = "https://github.com/dotnet/docs/blob/82937f4b2a89a5a160719ada30fe4cdab947907a/LICENSE";
+
     public const string DocsNewCommit = "febe6ad2a1714b142254e70ba47ef145a7160524";
 
     public const string DocsNewDate = "2026-11-30";
