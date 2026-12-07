@@ -38,6 +38,25 @@ public interface IBandStorage
     /// <summary>Every stored entry filed under at least one of the keys, each one once.</summary>
     ValueTask<IReadOnlyList<BandEntry>> QueryAsync(
         string scope, BandKind kind, IReadOnlyList<BandKey> keys, CancellationToken ct = default);
+
+    /// <summary>
+    /// Looks up every key list, in order. The result list lines up with <paramref name="keySets"/>.
+    /// The default calls <see cref="QueryAsync"/> once per list.
+    /// </summary>
+    async ValueTask<IReadOnlyList<IReadOnlyList<BandEntry>>> QueryBatchAsync(
+        string scope, BandKind kind, IReadOnlyList<IReadOnlyList<BandKey>> keySets, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(keySets);
+        var pages = new IReadOnlyList<BandEntry>[keySets.Count];
+        for (var i = 0; i < keySets.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            pages[i] = await QueryAsync(scope, kind, keySets[i], ct).ConfigureAwait(false);
+        }
+
+        return pages;
+    }
 }
 
 /// <summary>
@@ -99,4 +118,28 @@ public interface IFingerprintBackend : IBandStorage
 
     /// <summary>Drops one expired pending claim when it is still that same row. See <see cref="IFingerprintStore.RemoveExpiredClaimAsync"/>.</summary>
     ValueTask<bool> RemoveExpiredClaimAsync(ExpiredClaim claim, DateTimeOffset now, CancellationToken ct = default);
+
+    /// <summary>
+    /// Claims every request at the same <paramref name="now"/>, in order. A duplicate of an earlier request in the
+    /// list is handled the same way as a later call at that time. The default calls <see cref="ClaimAsync"/> once per
+    /// request. If one call throws, the earlier claims have finished and the later ones are not started.
+    /// </summary>
+    ValueTask<IReadOnlyList<ClaimResult>> ClaimBatchAsync(
+        IReadOnlyList<ClaimRequest> requests, DateTimeOffset now, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        return StoreBatches.EachAsync(requests, (request, token) => ClaimAsync(request, now, token), ct);
+    }
+
+    /// <summary>
+    /// Commits every exact row, in order. The near indexes are not touched here, same as <see cref="CommitAsync"/>.
+    /// The default calls that method once per request. If one call throws, the earlier commits have finished and the
+    /// later ones are not started.
+    /// </summary>
+    ValueTask<IReadOnlyList<CommitStatus>> CommitBatchAsync(
+        IReadOnlyList<CommitRequest> requests, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        return StoreBatches.EachAsync(requests, (request, token) => CommitAsync(request, token), ct);
+    }
 }
