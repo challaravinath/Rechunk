@@ -197,7 +197,10 @@ public abstract partial class RevisionTrackerContract
         var hit = Assert.Single(e.Findings);
         Assert.Equal(PiiType.Card, hit.Type);
         Assert.Equal("4111 1111 1111 1111", text.Substring(hit.Start, hit.Length));
-        Assert.DoesNotContain("4111", AllJson(new[] { e }), StringComparison.Ordinal);
+        // The ids in the trail are random hex, so a bare "4111" can show up in one by chance.
+        // Check for the card number itself, with and without its spaces.
+        Assert.DoesNotContain("4111 1111", AllJson(new[] { e }), StringComparison.Ordinal);
+        Assert.DoesNotContain("4111111111111111", AllJson(new[] { e }), StringComparison.Ordinal);
         Assert.Single(await Trail(w, new AuditQuery { FindingType = PiiType.Card }));
         Assert.Empty(await Trail(w, new AuditQuery { FindingType = PiiType.Email }));
     }
@@ -240,7 +243,10 @@ public abstract partial class RevisionTrackerContract
         var blocked = Assert.Single(await Trail(w, new AuditQuery { Kind = AuditKind.Blocked }));
         Assert.Equal(AuditStages.Pii, blocked.Stage);
         Assert.Equal(PiiType.Card, Assert.Single(blocked.Findings).Type);
-        Assert.DoesNotContain("4111", AllJson(new[] { blocked }), StringComparison.Ordinal);
+        // The ids in the trail are random hex, so a bare "4111" can show up in one by chance.
+        // Check for the card number itself, with and without its spaces.
+        Assert.DoesNotContain("4111 1111", AllJson(new[] { blocked }), StringComparison.Ordinal);
+        Assert.DoesNotContain("4111111111111111", AllJson(new[] { blocked }), StringComparison.Ordinal);
         await AssertClean(w, sink);
     }
 
