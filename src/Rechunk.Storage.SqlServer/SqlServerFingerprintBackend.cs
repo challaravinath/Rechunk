@@ -8,9 +8,11 @@ namespace Rechunk.Storage.SqlServer;
 
 /// <summary>
 /// Exact hashes and band rows in SQL Server. A claim locks the hash row with UPDLOCK and HOLDLOCK, so one
-/// of many workers wins and the others see that the hash is in flight. Band lookup is one statement.
+/// of many workers wins and the others see that the hash is in flight. A claim batch and an exact commit
+/// batch do that for a chunk of rows in one transaction. Band lookup for one fingerprint is one statement,
+/// and a batch of fingerprints is one statement per chunk of keys.
 /// </summary>
-public sealed class SqlServerFingerprintBackend : IFingerprintBackend
+public sealed partial class SqlServerFingerprintBackend : IFingerprintBackend
 {
     private readonly SqlServerDatabase _db;
 
