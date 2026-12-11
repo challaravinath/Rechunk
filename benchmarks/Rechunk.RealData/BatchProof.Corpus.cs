@@ -40,22 +40,35 @@ public static partial class BatchProof
         var docs = MarkdownCorpus.Load(root, request.Sample, request.Seed);
         return new Loaded(
             Take(docs.Chunks, request.Limit),
-            new DatasetReport
-            {
-                Source = "dotnet/docs",
-                Url = Pins.DocsRepo,
-                Pin = Pins.DocsOldCommit,
-                PinDate = Pins.DocsOldDate,
-                License = Pins.DocsLicense,
-                LicenseName = Pins.DocsLicenseName,
-                LicenseUrl = Pins.DocsLicenseUrl,
-                Note = "Markdown under docs/ at the pinned commit. The harness samples files with the fixed shuffle, sorts those paths, then keeps the first chunks.",
-                Files = docs.FilesUsed,
-                SampleFiles = request.Sample,
-                ChunkLimit = request.Limit,
-                Seed = request.Seed,
-            });
+            PinnedDocsDataset(docs.FilesUsed, request.Sample, request.Limit, request.Seed));
     }
+
+    public static DatasetReport PinnedDocsDataset(int files, int sampleFiles, int chunkLimit, uint seed)
+    {
+        return new DatasetReport
+        {
+            Source = "dotnet/docs",
+            Url = Pins.DocsRepo,
+            Pin = Pins.DocsOldCommit,
+            PinDate = Pins.DocsOldDate,
+            License = Pins.DocsLicense,
+            LicenseName = Pins.DocsLicenseName,
+            LicenseUrl = Pins.DocsLicenseUrl,
+            Attribution = PinnedDocsAttribution(),
+            Note = "Markdown under docs/ at the pinned commit. The harness samples files with the fixed shuffle, sorts those paths, then keeps the first chunks.",
+            Files = files,
+            SampleFiles = sampleFiles,
+            ChunkLimit = chunkLimit,
+            Seed = seed,
+        };
+    }
+
+    private static string PinnedDocsAttribution() =>
+        "Attribution: dotnet/docs by Microsoft, pin "
+        + Pins.DocsOldCommit
+        + ", used under CC-BY-4.0 ("
+        + Pins.DocsLicenseUrl
+        + "). This report publishes counts and metrics only.";
 
     private static List<CorpusChunk> Take(List<CorpusChunk> chunks, int limit)
     {
