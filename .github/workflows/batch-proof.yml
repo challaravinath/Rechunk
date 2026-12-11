@@ -1,0 +1,79 @@
+name: Batch proof
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  batch-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Rechunk_test_123
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Rechunk_test_123 -C -Q \"SELECT 1\" -b"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Record the runner
+        run: |
+          echo "runner_name=${RUNNER_NAME}"
+          echo "runner_os=${RUNNER_OS}"
+          echo "runner_arch=${RUNNER_ARCH}"
+          echo "github_run_id=${GITHUB_RUN_ID}"
+          uname -srm
+          nproc
+          if [ -r /proc/meminfo ]; then awk '/MemTotal/ { print }' /proc/meminfo; fi
+          if [ -r /proc/cpuinfo ]; then awk -F: '/model name/ { print $2; exit }' /proc/cpuinfo; fi
+          dotnet --info
+
+      - name: Run the batch proof
+        run: dotnet run --project benchmarks/Rechunk.RealData -c Release -f net10.0 -- --batch-proof --out artifacts/batch-proof
+        env:
+          RECHUNK_REDIS: localhost:6379
+          RECHUNK_SQLSERVER: Server=localhost,1433;User ID=sa;Password=Rechunk_test_123;TrustServerCertificate=True;Encrypt=True
+
+      - name: Upload the proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: batch-proof
+          if-no-files-found: warn
+          path: |
+            artifacts/batch-proof/batch-proof.md
+            artifacts/batch-proof/batch-proof.json

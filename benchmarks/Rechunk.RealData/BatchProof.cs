@@ -55,13 +55,9 @@ public static partial class BatchProof
         try
         {
             var report = await ExecuteAsync(request);
-            Directory.CreateDirectory(request.OutputDirectory);
-            var jsonPath = Path.Combine(request.OutputDirectory, "batch-proof.json");
-            var markdownPath = Path.Combine(request.OutputDirectory, "batch-proof.md");
-            await File.WriteAllTextAsync(jsonPath, JsonSerializer.Serialize(report, JsonOptions) + Environment.NewLine);
-            await File.WriteAllTextAsync(markdownPath, RenderMarkdown(report));
-            Console.WriteLine("wrote " + jsonPath);
-            Console.WriteLine("wrote " + markdownPath);
+            await WriteReportAsync(report, request.OutputDirectory);
+            Console.WriteLine("wrote " + Path.Combine(request.OutputDirectory, "batch-proof.json"));
+            Console.WriteLine("wrote " + Path.Combine(request.OutputDirectory, "batch-proof.md"));
             return report.Ok ? 0 : 1;
         }
         catch (Exception ex)
@@ -148,6 +144,15 @@ public static partial class BatchProof
 
         report.Ok = ok;
         return report;
+    }
+
+    public static async Task WriteReportAsync(ProofReport report, string outputDirectory)
+    {
+        Directory.CreateDirectory(outputDirectory);
+        var jsonPath = Path.Combine(outputDirectory, "batch-proof.json");
+        var markdownPath = Path.Combine(outputDirectory, "batch-proof.md");
+        await File.WriteAllTextAsync(jsonPath, JsonSerializer.Serialize(report, JsonOptions) + Environment.NewLine);
+        await File.WriteAllTextAsync(markdownPath, RenderMarkdown(report));
     }
 
     private static async Task<SizeReport> MeasurePairAsync(

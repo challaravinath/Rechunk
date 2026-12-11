@@ -28,8 +28,11 @@ public static partial class BatchProof
         text.AppendLine("| | |");
         text.AppendLine("| --- | --- |");
         text.AppendLine("| OS | " + Cell(report.Environment.Os) + " |");
+        text.AppendLine("| CPU | " + Cell(report.Environment.Cpu) + " |");
+        text.AppendLine("| memory | " + Cell(report.Environment.Memory) + " |");
         text.AppendLine("| .NET | " + Cell(report.Environment.Framework) + " |");
         text.AppendLine("| processors | " + report.Environment.ProcessorCount.ToString(CultureInfo.InvariantCulture) + " |");
+        text.AppendLine("| runner | " + Cell(report.Environment.Runner) + " |");
         text.AppendLine("| SQLite client | " + Cell(report.Environment.SqliteClient) + " |");
         text.AppendLine("| SQLite engine | " + Cell(report.Environment.SqliteEngine) + " |");
         text.AppendLine("| Redis client | " + Cell(report.Environment.RedisClient) + " |");
@@ -54,6 +57,12 @@ public static partial class BatchProof
         text.AppendLine();
         text.AppendLine(report.Dataset.Note);
         text.AppendLine();
+        if (!string.IsNullOrWhiteSpace(report.Dataset.Attribution))
+        {
+            text.AppendLine(report.Dataset.Attribution);
+            text.AppendLine();
+        }
+
         text.AppendLine("## Limits");
         text.AppendLine();
         text.AppendLine(report.Limits);
