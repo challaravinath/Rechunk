@@ -20,7 +20,7 @@
     <!-- Transitive System.Text.Json through 10.0.15 fails the .NET 10 SDK audit. 10.0.16 is the patched release. -->
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
     <PackageVersion Include="Microsoft.SemanticKernel.Abstractions" Version="1.81.0" />
-    <PackageVersion Include="Azure.Security.KeyVault.Keys" Version="4.8.0" />
+    <PackageVersion Include="Azure.Security.KeyVault.Keys" Version="4.11.0" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
 
     <!-- the Azure Functions sample -->
