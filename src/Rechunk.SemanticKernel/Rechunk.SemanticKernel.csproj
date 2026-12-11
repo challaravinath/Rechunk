@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.SemanticKernel.Abstractions" />
+    <PackageReference Include="System.Text.Json" />
     <ProjectReference Include="..\Rechunk.Core\Rechunk.Core.csproj" />
   </ItemGroup>
 
