@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Azure.Identity" />
     <PackageReference Include="Azure.Security.KeyVault.Keys" />
+    <PackageReference Include="System.Text.Json" />
     <ProjectReference Include="..\Rechunk.Core\Rechunk.Core.csproj" />
   </ItemGroup>
 
