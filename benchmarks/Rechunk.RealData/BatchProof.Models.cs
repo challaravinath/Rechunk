@@ -53,6 +53,12 @@ public sealed class EnvironmentReport
     public string RedisClient { get; set; } = "";
 
     public string SqlClient { get; set; } = "";
+
+    public string Cpu { get; set; } = "";
+
+    public string Memory { get; set; } = "";
+
+    public string Runner { get; set; } = "";
 }
 
 public sealed class DatasetReport
@@ -70,6 +76,8 @@ public sealed class DatasetReport
     public string? LicenseName { get; set; }
 
     public string? LicenseUrl { get; set; }
+
+    public string Attribution { get; set; } = "";
 
     public string Note { get; set; } = "";
 
