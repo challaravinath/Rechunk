@@ -12,6 +12,53 @@ Retries send the same chunk again. Overlapping workers both treat it as new, so 
 
 Personal data can be fingerprinted and embedded before anyone looks at it. A deletion that removes one chunk leaves the near copies, so the person is still in the index. When a log exists, it often holds the text, and the trail is another copy.
 
+## Install
+
+Rechunk is at version 0.5.1, the same number as the v0.5.1 tag. Every package in this repository is 0.5.1.
+
+```text
+dotnet add package Rechunk
+dotnet add package Rechunk.Storage.Sqlite
+dotnet add package Rechunk.Storage.Redis
+dotnet add package Rechunk.Storage.SqlServer
+dotnet add package Rechunk.VectorData
+dotnet add package Rechunk.SemanticKernel
+dotnet add package Rechunk.Keys.AzureKeyVault
+```
+
+You only need the packages for the stores and integrations you use. `Rechunk` alone gives you the pipeline and the in-memory store. The API can still change before 1.0.
+
+## Quick start
+
+```csharp
+using Rechunk;
+using Rechunk.Storage.Sqlite;
+
+var store = new BackedFingerprintStore(new SqliteFingerprintBackend("Data Source=rechunk.db"));
+var pipeline = RechunkPipeline.CreateBuilder()
+    .UseSimHash()
+    .UseFingerprintStore(store)
+    .Build();
+
+var chunks = new[] { new ChunkInput(0, "Paid leave is 30 days.") };
+var report = await pipeline.DeduplicateAsync("handbook", chunks);
+Console.WriteLine(report.UniqueCount);
+```
+
+`UniqueCount` is the number of chunks that were new to the `handbook` scope. The rest of the write path (claims, batches, the PII gate, the sweep, erasure) is in [docs/how-it-works.md](docs/how-it-works.md), and a larger runnable example is in [samples/Sample.Console](samples/Sample.Console).
+
+## Packages
+
+| Package | When to use it |
+| --- | --- |
+| Rechunk | The pipeline, the in-memory store, revisions, PII, audit, and erasure. |
+| Rechunk.Storage.Sqlite | One machine, and the store should survive a restart. |
+| Rechunk.Storage.Redis | Many workers share the fingerprints, dead letters, revisions, and audit log. |
+| Rechunk.VectorData | Batched upserts and scoped deletes for a VectorData collection. |
+| Rechunk.SemanticKernel | Register Rechunk on a Semantic Kernel builder. |
+| Rechunk.Keys.AzureKeyVault | Wrap scope keys with a key that stays in Azure Key Vault. |
+| Rechunk.Storage.SqlServer | Fingerprints, revisions, audit, dead letters, the subject index, and wrapped scope keys in SQL Server or Azure SQL. Included since 0.4.0. |
+
 ## How
 
 I kept the chunker, the embedder, the vector store, and the database as yours. Rechunk owns the decision in the middle.
@@ -61,9 +108,9 @@ How one chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.
 
 ## Guarantees
 
-Each row names the test file that checks it and the page that records the evidence. The tests run in one process. The in-memory store and SQLite always run. Redis runs when `RECHUNK_REDIS` is set. SQL Server runs when `RECHUNK_SQLSERVER` is set. With those unset, those tests skip. A multi-process chaos run of the same guarantees is planned for 0.6.0 and is not in this tree.
+Each row names the test file that checks it and the page that records the evidence. The tests run in one process. The in-memory store and SQLite always run. Redis runs when `RECHUNK_REDIS` is set. SQL Server runs when `RECHUNK_SQLSERVER` is set. With those unset, those tests skip. A multi-process chaos run of the same guarantees is planned for 0.6.0 and is not part of 0.5.1.
 
-The 0.5.0 rows are in the tagged release. The contract rows are the batch write path that is in this tree on top of that tag. The package version is still 0.5.0. A contract row compares a batch with the same calls made one at a time. Timings are not in this table. They are in the [batch proof](docs/benchmarks/batch-proof.md) and the [evidence index](docs/evidence.md).
+The rows marked 0.5.0 were added in 0.5.0 and still hold in 0.5.1. The contract rows are the batch write path that shipped in 0.5.1, on the in-memory store, SQLite, Redis, and SQL Server. The 0.5.1 CI run times all four stores. Its figures are under Evidence below. A contract row compares a batch with the same calls made one at a time. Timings are not in this table. They are in the [batch proof](docs/benchmarks/batch-proof.md) and the [evidence index](docs/evidence.md).
 
 A batch that fails does not finish the same way on every store:
 
@@ -75,65 +122,22 @@ On every store, a claim left behind can be cleared by the expired-claim sweep, a
 
 | Guarantee | Tests | Evidence | Level |
 | --- | --- | --- | --- |
-| No double commits. Parallel claimers of one hash produce one winner, a second commit is harmless, and concurrent near duplicates leave one committed chunk. | [FingerprintStoreContract.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContract.cs): `Many_parallel_claimers_of_one_hash_give_exactly_one_winner`, `Committing_twice_is_harmless`, `Concurrent_SimHash_near_duplicates_leave_one_committed_chunk`. Runners: [FingerprintStoreContractTests.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContractTests.cs), [SqlServerStoreTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerStoreTests.cs). | [Batch proof](docs/benchmarks/batch-proof.md) (`WritePathInvariant`, one committed chunk per hash) and [evidence](docs/evidence.md#what-ci-proves) | Integration-tested (0.5.0) |
-| No orphan vector after a crash between upsert and commit. A failed vector delete leaves the claim so the sweep can run again. | [FingerprintStoreContract.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContract.cs): `A_crash_after_the_vector_write_and_before_commit_is_cleared_by_the_expired_claim_sweep`, `A_failed_vector_delete_leaves_the_expired_claim_so_the_sweep_can_run_again` | [Batch proof](docs/benchmarks/batch-proof.md) (leftover claims 0) and [evidence](docs/evidence.md#invariants-and-ci) | Integration-tested (0.5.0) |
-| An erased subject leaves nothing in Rechunk, and the crash sweep leaves no orphan vector. | [EraseSubjectTests.cs](tests/Rechunk.Core.Tests/EraseSubjectTests.cs): `Erase_removes_the_subject_and_signs_a_receipt`. [FingerprintStoreContract.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContract.cs): `A_crash_after_the_vector_write_and_before_commit_is_cleared_by_the_expired_claim_sweep` | [Insurance](docs/benchmarks/insurance.md) and [healthcare](docs/benchmarks/healthcare.md) (0 leftover chunks, every receipt verified). Indexed in [evidence](docs/evidence.md#other-measured-runs). | Integration-tested (0.5.0) |
-| A complete erasure receipt is written only after the vector delete finishes. A failed delete writes an incomplete receipt and throws. A later retry finishes it. | [RevisionTrackerContract.Audit.cs](tests/Rechunk.Core.Tests/Store/RevisionTrackerContract.Audit.cs): `Erasing_leaves_a_receipt_with_counts_and_no_content`, `A_failed_delete_ends_the_erase_with_an_error_and_an_incomplete_receipt_and_a_retry_finishes_it`. [ErasurePlanContract.cs](tests/Rechunk.Core.Tests/Store/ErasurePlanContract.cs): `A_sink_failure_mid_batch_leaves_a_plan_that_a_later_resume_finishes` | Completed public erasures verify in [insurance](docs/benchmarks/insurance.md) and [healthcare](docs/benchmarks/healthcare.md). The failed-delete path is the test, indexed in [evidence](docs/evidence.md#invariants-and-ci). | Integration-tested (0.5.0) |
-| The audit log holds no raw PII. A finding is stored as a type and a span. A blocked chunk is audited and is not stored, embedded, or kept in the manifest. | [RevisionTrackerContract.Audit.cs](tests/Rechunk.Core.Tests/Store/RevisionTrackerContract.Audit.cs): `A_finding_is_audited_by_type_and_span_and_the_value_is_not_in_the_trail`, `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | [Evidence](docs/evidence.md#invariants-and-ci). The public PII pages score detector overlap with labeled spans. This test is the audit-log check. | Integration-tested (0.5.0) |
-| A blocked chunk is reported to the caller and is not stored. | [PiiPolicyTests.cs](tests/Rechunk.Core.Tests/Pii/PiiPolicyTests.cs): `The_ingestor_reports_a_blocked_chunk_and_does_not_embed_it`. [RevisionTrackerContract.Audit.cs](tests/Rechunk.Core.Tests/Store/RevisionTrackerContract.Audit.cs): `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | [Finance](docs/benchmarks/finance.md) (block policy on the labeled set) and [evidence](docs/evidence.md#invariants-and-ci) | Integration-tested (0.5.0) |
-| A receipt verifies after the scope key is rotated. | [KeyRotationTests.cs](tests/Rechunk.Core.Tests/KeyRotationTests.cs), [SqlServerStoreTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerStoreTests.cs), and [AzureKeyVaultKeyProviderTests.cs](tests/Rechunk.Core.Tests/AzureKeyVaultKeyProviderTests.cs): `A_receipt_signed_with_v1_verifies_after_the_scope_key_rotates_to_v2` | [Evidence](docs/evidence.md#invariants-and-ci). These tests cover rotation on the local wrap, on SQL Server, and on the Key Vault provider. | Integration-tested (0.5.0) |
-| A batch of claims, commits, or band lookups stores the same rows and returns the same outcomes as the same calls made one at a time, including a duplicate inside the batch, a hash another worker already holds, a lease that has expired, and a chunk the PII policy blocked. | [BatchWriteContract.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContract.cs): `A_batch_of_new_claims_matches_the_same_claims_made_one_at_a_time`, `A_duplicate_inside_a_claim_batch_matches_two_single_claims`, `A_batch_claim_of_a_hash_another_worker_holds_matches_a_single_claim`, `A_batch_claim_after_the_lease_ends_matches_a_single_takeover`, `A_batch_of_commits_matches_the_same_commits_made_one_at_a_time`, `A_band_lookup_for_several_fingerprints_matches_looking_them_up_one_at_a_time`, `An_ingest_of_several_chunks_matches_ingesting_them_one_at_a_time`. Runners: [BatchWriteContractTests.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContractTests.cs). | [Batch proof](docs/benchmarks/batch-proof.md) (identical committed rows, 0 mismatches) and [evidence](docs/evidence.md#what-ci-proves) | Contract-tested |
-| A batch that fails partway does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep. Retrying ends at the same rows as a run that did not fail. | [BatchWriteContract.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContract.cs): `A_claim_batch_that_fails_partway_leaves_claims_the_sweep_can_clear_and_a_retry_finishes`, `A_commit_batch_that_fails_partway_leaves_no_commit_without_a_claim_and_a_retry_finishes` | [Batch proof](docs/benchmarks/batch-proof.md) (no commit without a claim, leftover claims 0) and [evidence](docs/evidence.md#invariants-and-ci) | Contract-tested |
-| Workers that claim and commit in a batch, and workers that call them one at a time, can race on the same chunks. Each hash still ends with one committed chunk. | [BatchWriteContract.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContract.cs): `Batch_and_single_call_workers_racing_leave_one_committed_chunk_per_hash`. [RedisNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/RedisNativeBatchTests.cs): `Batch_and_single_call_workers_racing_on_redis_leave_one_committed_chunk_per_hash`. [SqlServerNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerNativeBatchTests.cs): `Batch_and_single_call_workers_racing_on_sql_server_leave_one_committed_chunk_per_hash`. The CI harness repeats that check in [BatchProof.Checks.cs](benchmarks/Rechunk.RealData/BatchProof.Checks.cs). | [Batch proof](docs/benchmarks/batch-proof.md) (`WritePathInvariant` seeds 1, 2, and 3) and [evidence](docs/evidence.md#what-ci-proves) | Contract-tested |
-| SQLite keeps a claim batch and an exact-row commit batch to one transaction, and a band lookup to a fixed number of statements while the batch fits in one parameter chunk. An empty batch does no work. A band lookup longer than that chunk still matches the same lookups one at a time. | [SqliteNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqliteNativeBatchTests.cs): `A_sqlite_batch_uses_one_transaction_and_a_band_lookup_stays_within_one_chunk`, `An_empty_sqlite_batch_and_a_band_lookup_past_the_parameter_chunk_match_single_calls` | [Batch proof](docs/benchmarks/batch-proof.md) and [evidence](docs/evidence.md#four-store-summary). This row checks counts. Timings are on the batch proof page. | Contract-tested |
-| A SQLite batch that fails inside its transaction commits the rows that finished, leaves out the row that failed and the rows after it, and does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep, and a retry ends on the same rows. | [SqliteNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqliteNativeBatchTests.cs): `A_sqlite_batch_that_fails_inside_the_transaction_keeps_the_finished_rows_and_a_retry_finishes` | [Evidence](docs/evidence.md#invariants-and-ci). The [batch proof](docs/benchmarks/batch-proof.md) checks the successful path (same rows, leftover claims 0). The in-transaction failure is this test. | Contract-tested |
-| Redis keeps a claim batch and an exact-row commit batch to one script per chunk of one scope, and a band lookup to a fixed number of round trips while the keys fit in one chunk. An empty batch does no work. A batch longer than that chunk still matches the same calls one at a time. | [RedisNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/RedisNativeBatchTests.cs): `A_redis_batch_uses_one_round_trip_per_chunk_and_a_band_lookup_stays_within_one_chunk`, `An_empty_redis_batch_and_a_batch_past_the_chunk_match_single_calls` | [Batch proof](docs/benchmarks/batch-proof.md) and [evidence](docs/evidence.md#four-store-summary). This row checks counts. Timings are on the batch proof page. | Contract-tested |
-| A Redis batch that fails partway keeps the rows already written, because a script is not rolled back. It does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep, and a retry ends on the same rows. | [RedisNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/RedisNativeBatchTests.cs): `A_redis_batch_that_fails_partway_keeps_the_finished_rows_and_a_retry_finishes` | [Evidence](docs/evidence.md#invariants-and-ci). The [batch proof](docs/benchmarks/batch-proof.md) checks the successful path. The script-is-not-rolled-back path is this test. | Contract-tested |
-| SQL Server keeps a claim batch and an exact-row commit batch to one transaction per chunk, and a band lookup to a fixed number of statements while the keys fit in one chunk. An empty batch does no work. A batch longer than that chunk still matches the same calls one at a time. | [SqlServerNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerNativeBatchTests.cs): `A_sqlserver_batch_uses_one_round_trip_per_chunk_and_a_band_lookup_stays_within_one_chunk`, `An_empty_sqlserver_batch_and_a_batch_past_the_chunk_match_single_calls` | [Batch proof](docs/benchmarks/batch-proof.md) and [evidence](docs/evidence.md#four-store-summary). This row checks counts. Timings are on the batch proof page. | Contract-tested |
-| A SQL Server batch that fails partway commits the rows it already decided, leaves out the row that failed and the rows after it, and does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep, and a retry ends on the same rows. If the transaction cannot be committed, that chunk is rolled back. | [SqlServerNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerNativeBatchTests.cs): `A_sqlserver_batch_that_fails_partway_keeps_the_finished_rows_and_a_retry_finishes` | [Evidence](docs/evidence.md#invariants-and-ci). The [batch proof](docs/benchmarks/batch-proof.md) checks the successful path. The partial-transaction failure is this test. | Contract-tested |
-
-## Install
-
-```text
-dotnet add package Rechunk
-dotnet add package Rechunk.Storage.Sqlite
-dotnet add package Rechunk.Storage.Redis
-dotnet add package Rechunk.Storage.SqlServer
-dotnet add package Rechunk.VectorData
-dotnet add package Rechunk.SemanticKernel
-dotnet add package Rechunk.Keys.AzureKeyVault
-```
-
-The packages in this repository are version 0.5.0, the same number as the v0.5.0 tag. The API can still change before 1.0. The embedding-generator wrapper under src is not packed. Rechunk.Storage.SqlServer has been in the set since 0.4.0. With a key provider, a scope can report and erase what it holds about one person. The erase returns a signed receipt.
-
-## Quick start
-
-```csharp
-using Rechunk;
-using Rechunk.Storage.Sqlite;
-
-var store = new BackedFingerprintStore(new SqliteFingerprintBackend("Data Source=rechunk.db"));
-var pipeline = RechunkPipeline.CreateBuilder()
-    .UseSimHash()
-    .UseFingerprintStore(store)
-    .Build();
-
-var chunks = new[] { new ChunkInput(0, "Paid leave is 30 days.") };
-var report = await pipeline.DeduplicateAsync("handbook", chunks);
-Console.WriteLine(report.UniqueCount);
-```
-
-## Packages
-
-| Package | When to use it |
-| --- | --- |
-| Rechunk | The pipeline, the in-memory store, revisions, PII, and audit. |
-| Rechunk.Storage.Sqlite | One machine, and the store should survive a restart. |
-| Rechunk.Storage.Redis | Many workers share the fingerprints, dead letters, revisions, and audit log. |
-| Rechunk.VectorData | Batched upserts and scoped deletes for a VectorData collection. |
-| Rechunk.SemanticKernel | Register Rechunk on a Semantic Kernel builder. |
-| Rechunk.Keys.AzureKeyVault | Wrap scope keys with a key that stays in Azure Key Vault. |
-| Rechunk.Storage.SqlServer | Fingerprints, revisions, audit, dead letters, the subject index, and wrapped scope keys in SQL Server or Azure SQL. Included since 0.4.0. |
+| No double commits. Parallel claimers of one hash produce one winner, a second commit is harmless, and concurrent near duplicates leave one committed chunk. | [FingerprintStoreContract.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContract.cs): `Many_parallel_claimers_of_one_hash_give_exactly_one_winner`, `Committing_twice_is_harmless`, `Concurrent_SimHash_near_duplicates_leave_one_committed_chunk`. Runners: [FingerprintStoreContractTests.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContractTests.cs), [SqlServerStoreTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerStoreTests.cs). | [Batch proof](docs/benchmarks/batch-proof.md) (`WritePathInvariant`, one committed chunk per hash) and [evidence](docs/evidence.md#what-ci-proves) | Integration-tested (since 0.5.0) |
+| No orphan vector after a crash between upsert and commit. A failed vector delete leaves the claim so the sweep can run again. | [FingerprintStoreContract.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContract.cs): `A_crash_after_the_vector_write_and_before_commit_is_cleared_by_the_expired_claim_sweep`, `A_failed_vector_delete_leaves_the_expired_claim_so_the_sweep_can_run_again` | [Batch proof](docs/benchmarks/batch-proof.md) (leftover claims 0) and [evidence](docs/evidence.md#invariants-and-ci) | Integration-tested (since 0.5.0) |
+| An erased subject leaves nothing in Rechunk, and the crash sweep leaves no orphan vector. | [EraseSubjectTests.cs](tests/Rechunk.Core.Tests/EraseSubjectTests.cs): `Erase_removes_the_subject_and_signs_a_receipt`. [FingerprintStoreContract.cs](tests/Rechunk.Core.Tests/Store/FingerprintStoreContract.cs): `A_crash_after_the_vector_write_and_before_commit_is_cleared_by_the_expired_claim_sweep` | [Insurance](docs/benchmarks/insurance.md) and [healthcare](docs/benchmarks/healthcare.md) (0 leftover chunks, every receipt verified). Indexed in [evidence](docs/evidence.md#other-measured-runs). | Integration-tested (since 0.5.0) |
+| A complete erasure receipt is written only after the vector delete finishes. A failed delete writes an incomplete receipt and throws. A later retry finishes it. | [RevisionTrackerContract.Audit.cs](tests/Rechunk.Core.Tests/Store/RevisionTrackerContract.Audit.cs): `Erasing_leaves_a_receipt_with_counts_and_no_content`, `A_failed_delete_ends_the_erase_with_an_error_and_an_incomplete_receipt_and_a_retry_finishes_it`. [ErasurePlanContract.cs](tests/Rechunk.Core.Tests/Store/ErasurePlanContract.cs): `A_sink_failure_mid_batch_leaves_a_plan_that_a_later_resume_finishes` | Completed public erasures verify in [insurance](docs/benchmarks/insurance.md) and [healthcare](docs/benchmarks/healthcare.md). The failed-delete path is the test, indexed in [evidence](docs/evidence.md#invariants-and-ci). | Integration-tested (since 0.5.0) |
+| The audit log holds no raw PII. A finding is stored as a type and a span. A blocked chunk is audited and is not stored, embedded, or kept in the manifest. | [RevisionTrackerContract.Audit.cs](tests/Rechunk.Core.Tests/Store/RevisionTrackerContract.Audit.cs): `A_finding_is_audited_by_type_and_span_and_the_value_is_not_in_the_trail`, `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | [Evidence](docs/evidence.md#invariants-and-ci). The public PII pages score detector overlap with labeled spans. This test is the audit-log check. | Integration-tested (since 0.5.0) |
+| A blocked chunk is reported to the caller and is not stored. | [PiiPolicyTests.cs](tests/Rechunk.Core.Tests/Pii/PiiPolicyTests.cs): `The_ingestor_reports_a_blocked_chunk_and_does_not_embed_it`. [RevisionTrackerContract.Audit.cs](tests/Rechunk.Core.Tests/Store/RevisionTrackerContract.Audit.cs): `A_blocked_chunk_is_audited_and_never_stored_embedded_or_in_the_manifest` | [Finance](docs/benchmarks/finance.md) (block policy on the labeled set) and [evidence](docs/evidence.md#invariants-and-ci) | Integration-tested (since 0.5.0) |
+| A receipt verifies after the scope key is rotated. | [KeyRotationTests.cs](tests/Rechunk.Core.Tests/KeyRotationTests.cs), [SqlServerStoreTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerStoreTests.cs), and [AzureKeyVaultKeyProviderTests.cs](tests/Rechunk.Core.Tests/AzureKeyVaultKeyProviderTests.cs): `A_receipt_signed_with_v1_verifies_after_the_scope_key_rotates_to_v2` | [Evidence](docs/evidence.md#invariants-and-ci). These tests cover rotation on the local wrap, on SQL Server, and on the Key Vault provider. | Integration-tested (since 0.5.0) |
+| A batch of claims, commits, or band lookups stores the same rows and returns the same outcomes as the same calls made one at a time, including a duplicate inside the batch, a hash another worker already holds, a lease that has expired, and a chunk the PII policy blocked. | [BatchWriteContract.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContract.cs): `A_batch_of_new_claims_matches_the_same_claims_made_one_at_a_time`, `A_duplicate_inside_a_claim_batch_matches_two_single_claims`, `A_batch_claim_of_a_hash_another_worker_holds_matches_a_single_claim`, `A_batch_claim_after_the_lease_ends_matches_a_single_takeover`, `A_batch_of_commits_matches_the_same_commits_made_one_at_a_time`, `A_band_lookup_for_several_fingerprints_matches_looking_them_up_one_at_a_time`, `An_ingest_of_several_chunks_matches_ingesting_them_one_at_a_time`. Runners: [BatchWriteContractTests.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContractTests.cs). | [Batch proof](docs/benchmarks/batch-proof.md) (identical committed rows, 0 mismatches) and [evidence](docs/evidence.md#what-ci-proves) | Contract-tested (0.5.1) |
+| A batch that fails partway does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep. Retrying ends at the same rows as a run that did not fail. | [BatchWriteContract.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContract.cs): `A_claim_batch_that_fails_partway_leaves_claims_the_sweep_can_clear_and_a_retry_finishes`, `A_commit_batch_that_fails_partway_leaves_no_commit_without_a_claim_and_a_retry_finishes` | [Batch proof](docs/benchmarks/batch-proof.md) (no commit without a claim, leftover claims 0) and [evidence](docs/evidence.md#invariants-and-ci) | Contract-tested (0.5.1) |
+| Workers that claim and commit in a batch, and workers that call them one at a time, can race on the same chunks. Each hash still ends with one committed chunk. | [BatchWriteContract.cs](tests/Rechunk.Core.Tests/Store/BatchWriteContract.cs): `Batch_and_single_call_workers_racing_leave_one_committed_chunk_per_hash`. [RedisNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/RedisNativeBatchTests.cs): `Batch_and_single_call_workers_racing_on_redis_leave_one_committed_chunk_per_hash`. [SqlServerNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerNativeBatchTests.cs): `Batch_and_single_call_workers_racing_on_sql_server_leave_one_committed_chunk_per_hash`. The CI harness repeats that check in [BatchProof.Checks.cs](benchmarks/Rechunk.RealData/BatchProof.Checks.cs). | [Batch proof](docs/benchmarks/batch-proof.md) (`WritePathInvariant` seeds 1, 2, and 3) and [evidence](docs/evidence.md#what-ci-proves) | Contract-tested (0.5.1) |
+| SQLite keeps a claim batch and an exact-row commit batch to one transaction, and a band lookup to a fixed number of statements while the batch fits in one parameter chunk. An empty batch does no work. A band lookup longer than that chunk still matches the same lookups one at a time. | [SqliteNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqliteNativeBatchTests.cs): `A_sqlite_batch_uses_one_transaction_and_a_band_lookup_stays_within_one_chunk`, `An_empty_sqlite_batch_and_a_band_lookup_past_the_parameter_chunk_match_single_calls` | [Batch proof](docs/benchmarks/batch-proof.md) and [evidence](docs/evidence.md#four-store-summary). This row checks counts. Timings are on the batch proof page. | Contract-tested (0.5.1) |
+| A SQLite batch that fails inside its transaction commits the rows that finished, leaves out the row that failed and the rows after it, and does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep, and a retry ends on the same rows. | [SqliteNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqliteNativeBatchTests.cs): `A_sqlite_batch_that_fails_inside_the_transaction_keeps_the_finished_rows_and_a_retry_finishes` | [Evidence](docs/evidence.md#invariants-and-ci). The [batch proof](docs/benchmarks/batch-proof.md) checks the successful path (same rows, leftover claims 0). The in-transaction failure is this test. | Contract-tested (0.5.1) |
+| Redis keeps a claim batch and an exact-row commit batch to one script per chunk of one scope, and a band lookup to a fixed number of round trips while the keys fit in one chunk. An empty batch does no work. A batch longer than that chunk still matches the same calls one at a time. | [RedisNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/RedisNativeBatchTests.cs): `A_redis_batch_uses_one_round_trip_per_chunk_and_a_band_lookup_stays_within_one_chunk`, `An_empty_redis_batch_and_a_batch_past_the_chunk_match_single_calls` | [Batch proof](docs/benchmarks/batch-proof.md) and [evidence](docs/evidence.md#four-store-summary). This row checks counts. Timings are on the batch proof page. | Contract-tested (0.5.1) |
+| A Redis batch that fails partway keeps the rows already written, because a script is not rolled back. It does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep, and a retry ends on the same rows. | [RedisNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/RedisNativeBatchTests.cs): `A_redis_batch_that_fails_partway_keeps_the_finished_rows_and_a_retry_finishes` | [Evidence](docs/evidence.md#invariants-and-ci). The [batch proof](docs/benchmarks/batch-proof.md) checks the successful path. The script-is-not-rolled-back path is this test. | Contract-tested (0.5.1) |
+| SQL Server keeps a claim batch and an exact-row commit batch to one transaction per chunk, and a band lookup to a fixed number of statements while the keys fit in one chunk. An empty batch does no work. A batch longer than that chunk still matches the same calls one at a time. | [SqlServerNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerNativeBatchTests.cs): `A_sqlserver_batch_uses_one_round_trip_per_chunk_and_a_band_lookup_stays_within_one_chunk`, `An_empty_sqlserver_batch_and_a_batch_past_the_chunk_match_single_calls` | [Batch proof](docs/benchmarks/batch-proof.md) and [evidence](docs/evidence.md#four-store-summary). This row checks counts. Timings are on the batch proof page. | Contract-tested (0.5.1) |
+| A SQL Server batch that fails partway commits the rows it already decided, leaves out the row that failed and the rows after it, and does not commit a chunk that was never claimed. Every claim it leaves can be cleared by the expired-claim sweep, and a retry ends on the same rows. If the transaction cannot be committed, that chunk is rolled back. | [SqlServerNativeBatchTests.cs](tests/Rechunk.Core.Tests/Store/SqlServerNativeBatchTests.cs): `A_sqlserver_batch_that_fails_partway_keeps_the_finished_rows_and_a_retry_finishes` | [Evidence](docs/evidence.md#invariants-and-ci). The [batch proof](docs/benchmarks/batch-proof.md) checks the successful path. The partial-transaction failure is this test. | Contract-tested (0.5.1) |
 
 ## Evidence
 
@@ -155,7 +159,7 @@ Every run above is reproducible with [benchmarks/Rechunk.RealData](benchmarks/Re
 
 Earlier .NET 8 baselines: [dotnet/docs, 2,500 files](docs/benchmarks/dotnet-docs.md) skipped 11,675 of 54,085 chunks (21.6%). [PAWS, 8,000 pairs](docs/benchmarks/paws.md) had precision 82.9% and recall 1.0%.
 
-Made up text is in [docs/benchmarks/synthetic.md](docs/benchmarks/synthetic.md).
+Results on generated text are in [docs/benchmarks/synthetic.md](docs/benchmarks/synthetic.md).
 
 ## Repository layout
 
@@ -189,9 +193,9 @@ docs/
 
 ## Roadmap
 
-0.5.0 is the tagged release: lease renewal with a fencing token, one winner when two workers commit near duplicates, resumable erasure (freeze, delete, then sign), the expired-claim sweep, and receipt checks against the key version on the receipt. The batch write path, the native SQLite, Redis, and SQL Server batches, and the four-store proof are in this tree on top of that tag. The package version is still 0.5.0.
+0.5.1 is the current tagged release. It adds the batch write path (`ClaimBatchAsync`, `CommitBatchAsync`, and `LookupBandsBatchAsync`), native batches on SQLite, Redis, and SQL Server, and a CI proof that times all four stores. It builds on 0.5.0: lease renewal with a fencing token, one winner when two workers commit near duplicates, resumable erasure (freeze, delete, then sign), the expired-claim sweep, and receipt checks against the key version on the receipt.
 
-Next is a multi-process chaos runner in 0.6.0, live vector store checks in 0.7.0, and an HTTP sidecar plus Python adapters in 0.8.x. The longer list is in [ROADMAP.md](ROADMAP.md). Read the 0.5.0 section there as the tagged release, and the batch items in the 0.5.1 section as the write path already in this tree.
+Next is a multi-process chaos runner in 0.6.0, live vector store checks in 0.7.0, and an HTTP sidecar plus Python adapters in 0.8.x. The longer list is in [ROADMAP.md](ROADMAP.md).
 
 ## Build
 
@@ -203,7 +207,7 @@ dotnet build -c Release
 dotnet test -c Release
 ```
 
-`dotnet run --project samples/Sample.Console` runs the sample. To time the SimHash and MinHash code: `dotnet run -c Release --project benchmarks/Rechunk.Benchmarks -- --filter "*SimHash*"` (or `"*MinHash*"`). Add `--job dry` for a quick check. Redis tests run when `RECHUNK_REDIS` holds a connection string, for example `RECHUNK_REDIS=localhost:6379 dotnet test -c Release`. Without it they are skipped. They use their own key prefix per test and remove their keys afterwards. The Azure Functions sample only needs to build, it does not need Azure: `dotnet build samples/Sample.AzureFunction`.
+`dotnet run --project samples/Sample.Console` runs the sample. To time the SimHash and MinHash code: `dotnet run -c Release --project benchmarks/Rechunk.Benchmarks -- --filter "*SimHash*"` (or `"*MinHash*"`). Add `--job dry` for a quick check. Redis tests run when `RECHUNK_REDIS` holds a connection string, for example `RECHUNK_REDIS=localhost:6379 dotnet test -c Release`. SQL Server tests run when `RECHUNK_SQLSERVER` holds one. Without them those tests are skipped. They use their own key prefix per test and remove their keys afterwards. The Azure Functions sample only needs to build, it does not need Azure: `dotnet build samples/Sample.AzureFunction`.
 
 ## License
 
