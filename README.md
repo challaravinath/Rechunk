@@ -24,49 +24,37 @@ I kept the chunker, the embedder, the vector store, and the database as yours. R
 6. **Audit trail.** Each decision is an event with ids, counts, a finding type, and a span. The chunk text and the finding value are not in the log. A chunk that keeps failing goes to a dead-letter queue that can be replayed.
 
 ```mermaid
-flowchart LR
-  subgraph W["Your Workers"]
+flowchart TD
+  subgraph APP["Your App"]
     IN["Chunks + Subject Refs"]
-    ERQ["Erase Subject Request"]
   end
 
-  subgraph R["Rechunk"]
-    PII["1. PII Gate (before fingerprint)<br/>Flag, Mask, or Block"]
-    BLK["ChunkStatus.Blocked<br/>No hash, no embed"]
-    CLM["2. Fingerprint & Claim<br/>Keyed HMAC, SimHash/MinHash<br/>Lease + fencing token (single/batch)"]
-    CMT["3. Atomic Commit<br/>Commit row + HMAC subject index"]
-    SWP["Expired-Claim Sweep<br/>Delete orphan vectors first,<br/>then drop expired claim"]
-    ERS["4. Resumable Erasure<br/>Freeze plan -> Delete batches<br/>-> Confirm -> HMAC receipt (KeyVersion)"]
+  subgraph RECHUNK["Rechunk"]
+    PII["1. PII Gate (before fingerprint)"]
+    BLK["Blocked + Audit (no raw text)"]
+    CLM["2. Fingerprint & Claim (lease + token, single or batch)"]
+    EMB["3. Embed & Upsert (via your embedder + vector store)"]
+    CMT["4. Atomic Commit + HMAC Subject Index + Audit"]
+    SWP["Expired-Claim Sweep<br/>Delete orphan vector first, then drop claim"]
+    ERS["Resumable Erasure<br/>Freeze plan, delete vectors, sign HMAC receipt"]
+
+    PII -- "Block" --> BLK
+    PII -- "Pass / Mask" --> CLM
+    CLM --> EMB
+    EMB -- "Upsert OK" --> CMT
+    CMT ~~~ SWP
+    CMT ~~~ ERS
   end
 
-  subgraph S["Your Stores"]
-    VEC["Embedder & Vector Store"]
-    ST["State Store<br/>InMemory, SQLite, Redis, SQL Server"]
-    KMS["Key Provider<br/>Local wrap or Azure Key Vault"]
-    AUD["Audit Trail & DLQ<br/>IDs, counts, spans (no raw text)"]
+  subgraph INFRA["Your Stores & Keys"]
+    direction LR
+    VEC["Vector Store"]
+    ST["State: InMemory, SQLite, Redis, SQL Server"]
+    KMS["Keys: Local wrap or Azure Key Vault"]
   end
 
   IN --> PII
-  PII -- "Block" --> BLK
-  BLK --> AUD
-  PII -- "Pass / Mask" --> CLM
-  CLM <--> ST
-  CLM -- "Claimed" --> VEC
-  VEC -- "Upsert OK" --> CMT
-  CMT --> ST
-  CMT --> AUD
-
-  ST -. "Expired claim" .-> SWP
-  SWP -- "1. Delete vector" --> VEC
-  SWP -- "2. Drop claim" --> ST
-
-  ERQ --> ERS
-  ERS <--> ST
-  ERS -- "Delete batches" --> VEC
-  ERS --> AUD
-
-  KMS -. "HMAC keys & versions" .-> CLM
-  KMS -. "Receipt signing & verify" .-> ERS
+  RECHUNK --> INFRA
 ```
 
 How one chunk moves through that is in [docs/how-it-works.md](docs/how-it-works.md).
