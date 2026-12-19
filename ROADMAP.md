@@ -40,19 +40,13 @@ A subject index of keyed ids, an access report of counts, sources and dates, and
 ### 0.4.0
 SQL Server and Azure SQL parity in `Rechunk.Storage.SqlServer`: fingerprints, revisions, the audit log, dead letters, the subject index, and wrapped scope keys. The libraries and the tests build for .NET 8 and .NET 10. Reproducible public-data and compliance benchmarks are in `benchmarks/Rechunk.RealData`, with the write-ups in `docs/benchmarks/`. See CHANGELOG.md.
 
+### 0.5.0
+Lease renewal with fencing tokens, lock-free concurrent near-duplicate winner checks across all four stores, atomic resumable erasure (freeze, delete, then sign), expired pending-claim sweep against the vector sink, and historical key-version lookup on `IKeyProvider` so rotated keys still verify older receipts. Added the updated architecture diagram and initial Guarantees table in the README. See CHANGELOG.md.
+
 ### 0.5.1
 Batch claim, commit and band lookup on memory, SQLite, Redis and SQL Server. Memory runs a batch as one call after another. SQLite, Redis and SQL Server each run a claim batch, a band lookup, and an exact row commit batch as their own batch. One CI job times all four stores and records median, p95 and the runner. The write-up is `docs/benchmarks/batch-proof.md`. Dataset sources, pins, licenses and the invariant-to-test map are in `docs/evidence.md`. See CHANGELOG.md.
 
 ## Planned
-
-### 0.5.0 Multi-worker correctness and atomic erasure
-- Lease renewal with fencing tokens for long embedding jobs.
-- Lock-free concurrent near-duplicate winner check tested across all four stores.
-- Atomic, resumable erasure: freeze and plan, batched delete, then confirm and sign the receipt only after deletion succeeds.
-- Expired pending-claim sweep against the vector sink to close the crash window between vector upsert and commit, backed by a deterministic integration test.
-- Historical key-version lookup on IKeyProvider so rotated HMAC keys still verify older receipts.
-- Updated architecture diagram and an initial Guarantees table in the README distinguishing what is integration-tested in 0.5.0 from what moves to real-process chaos in 0.6.0.
-- Continues multi-targeting net10.0 (primary) and net8.0 for callers still transitioning off .NET 8.
 
 ### 0.6.0 Real-process chaos runner and shared invariant checker
 - Multi-process kill -9 chaos runner against Docker Redis and SQL Server via GitHub Actions, logging --seed and the exact fault schedule on every run.
