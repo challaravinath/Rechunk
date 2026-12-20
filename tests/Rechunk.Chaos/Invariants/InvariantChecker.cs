@@ -23,6 +23,16 @@ public sealed record InvariantContext
 
     /// <summary>Clock used when a check asks the store about leases.</summary>
     public DateTimeOffset Now { get; init; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Subject ids that a finished erasure was supposed to remove. Null or empty skips the remnant check.
+    /// </summary>
+    public IReadOnlyList<string>? ErasedSubjects { get; init; }
+
+    /// <summary>
+    /// Chunk ids that belonged to each erased subject. Keys are the same subject ids as <see cref="ErasedSubjects"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<ChunkId>>? ErasedSubjectChunks { get; init; }
 }
 
 /// <summary>One post-run invariant. Checks run in the order the checker was given.</summary>
