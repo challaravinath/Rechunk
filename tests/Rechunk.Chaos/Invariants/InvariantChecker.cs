@@ -45,6 +45,24 @@ public sealed record InvariantContext
     /// Required when <see cref="Receipts"/> is populated.
     /// </summary>
     public IKeyProvider? Keys { get; init; }
+
+    /// <summary>
+    /// Recorded audit events to scan for raw PII. Null means this list is not used.
+    /// When this, <see cref="AuditLines"/> and <see cref="Audit"/> are all unset, the PII scan returns no violations.
+    /// </summary>
+    public IReadOnlyList<AuditEvent>? AuditEvents { get; init; }
+
+    /// <summary>Serialized audit lines to scan. Null means this list is not used.</summary>
+    public IReadOnlyList<string>? AuditLines { get; init; }
+
+    /// <summary>Detector that looks for raw PII in audit text. Null skips the detector scan.</summary>
+    public IPiiDetector? PiiDetector { get; init; }
+
+    /// <summary>Synthetic canary tokens that must not appear in any audit entry.</summary>
+    public IReadOnlyList<string>? CanaryTokens { get; init; }
+
+    /// <summary>Extra forbidden substrings that must not appear in any audit entry.</summary>
+    public IReadOnlyList<string>? ForbiddenSubstrings { get; init; }
 }
 
 /// <summary>One post-run invariant. Checks run in the order the checker was given.</summary>
