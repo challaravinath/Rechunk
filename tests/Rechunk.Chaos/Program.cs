@@ -22,6 +22,27 @@ public static class Program
             return 0;
         }
 
+        if (args.Length == 2 && args[0] == "--echo")
+        {
+            output.WriteLine(args[1]);
+            return 0;
+        }
+
+        if (args.Length == 2 && args[0] == "--sleep-ms")
+        {
+            if (!int.TryParse(args[1], out var milliseconds) || milliseconds < 0)
+            {
+                error.WriteLine("sleep-ms needs a non-negative integer.");
+                return 1;
+            }
+
+            output.WriteLine("ready");
+            output.Flush();
+            Thread.Sleep(milliseconds);
+            output.WriteLine("done");
+            return 0;
+        }
+
         error.WriteLine($"Unknown arguments: {string.Join(' ', args)}");
         return 1;
     }
