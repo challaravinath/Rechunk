@@ -33,6 +33,18 @@ public sealed record InvariantContext
     /// Chunk ids that belonged to each erased subject. Keys are the same subject ids as <see cref="ErasedSubjects"/>.
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyList<ChunkId>>? ErasedSubjectChunks { get; init; }
+
+    /// <summary>
+    /// Signed erasure receipts recorded for this run. Null or empty skips receipt verification
+    /// unless <see cref="ErasedSubjects"/> is populated.
+    /// </summary>
+    public IReadOnlyList<ErasureReceipt>? Receipts { get; init; }
+
+    /// <summary>
+    /// Key provider used to verify receipt signatures with the version written on each receipt.
+    /// Required when <see cref="Receipts"/> is populated.
+    /// </summary>
+    public IKeyProvider? Keys { get; init; }
 }
 
 /// <summary>One post-run invariant. Checks run in the order the checker was given.</summary>
