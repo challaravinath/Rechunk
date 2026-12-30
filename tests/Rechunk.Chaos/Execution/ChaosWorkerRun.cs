@@ -10,6 +10,7 @@ public sealed record ChaosWorkerRunOptions
     public required FaultScheduleOptions Schedule { get; init; }
     public string Scope { get; init; } = WorkerDocuments.DefaultScope;
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(30);
+    public string Workload { get; init; } = WorkerWorkloads.Documents;
 }
 
 /// <summary>One document a worker wrote a chaos-op line for.</summary>
@@ -165,6 +166,7 @@ public static class ChaosWorkerRun
             StartOperation = start,
             Scope = options.Scope,
             ConnectionEnvironmentVariable = WorkerCommandOptions.DefaultConnectionEnvironmentVariable,
+            Workload = options.Workload,
         };
         return supervisor.Start(WorkerStartOptions.ForChaosBinary(
             assembly,
