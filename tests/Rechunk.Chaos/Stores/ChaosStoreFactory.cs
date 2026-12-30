@@ -52,6 +52,9 @@ public sealed record ChaosStoreConfig
     /// <summary>Short lease so a killed worker can be taken over during crash recovery.</summary>
     public static readonly TimeSpan DefaultClaimLeaseDuration = TimeSpan.FromSeconds(5);
 
+    /// <summary>Environment variable that holds the wrapping key as hex, when a run uses keyed ids.</summary>
+    public const string DefaultWrappingKeyEnvironmentVariable = "RECHUNK_CHAOS_WRAPPING_KEY";
+
     public required ChaosStoreBackend Backend { get; init; }
 
     /// <summary>SQLite file path or connection string. Redis or SQL Server connection string.</summary>
@@ -64,6 +67,9 @@ public sealed record ChaosStoreConfig
     public string? KeyPrefix { get; init; }
 
     public TimeSpan ClaimLeaseDuration { get; init; } = DefaultClaimLeaseDuration;
+
+    /// <summary>32-byte wrapping key. When set, the bundle opens a durable key provider.</summary>
+    public byte[]? WrappingKey { get; init; }
 
     public void Validate()
     {
@@ -96,89 +102,15 @@ public sealed record ChaosStoreConfig
         {
             throw new ArgumentOutOfRangeException(nameof(ClaimLeaseDuration), ClaimLeaseDuration, "ClaimLeaseDuration must be positive.");
         }
-    }
-}
 
-/// <summary>Stores for one chaos run. Dispose closes every connection the bundle owns.</summary>
-public sealed class ChaosStoreBundle : IDisposable, IAsyncDisposable
-{
-    private readonly IConnectionMultiplexer? _redis;
-    private readonly bool _clearSqlitePools;
-    private int _disposed;
-
-    internal ChaosStoreBundle(
-        ChaosStoreConfig config,
-        IFingerprintStore fingerprints,
-        IRevisionStore revisions,
-        SqliteChaosVectorSink vectors,
-        IAuditLog audit,
-        string? keyPrefix,
-        IConnectionMultiplexer? redis,
-        bool clearSqlitePools)
-    {
-        Config = config;
-        Fingerprints = fingerprints;
-        Revisions = revisions;
-        Vectors = vectors;
-        Audit = audit;
-        KeyPrefix = keyPrefix;
-        _redis = redis;
-        _clearSqlitePools = clearSqlitePools;
-    }
-
-    public ChaosStoreConfig Config { get; }
-
-    public IFingerprintStore Fingerprints { get; }
-
-    public IRevisionStore Revisions { get; }
-
-    public SqliteChaosVectorSink Vectors { get; }
-
-    public IAuditLog Audit { get; }
-
-    /// <summary>Redis prefix in use, or null for SQLite and SQL Server.</summary>
-    public string? KeyPrefix { get; }
-
-    public TimeSpan ClaimLeaseDuration => Config.ClaimLeaseDuration;
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        if (WrappingKey is not null && WrappingKey.Length != ScopeKey.MaterialLength)
         {
-            return;
-        }
-
-        Vectors.Dispose();
-        _redis?.Dispose();
-        ClearSqlitePools();
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-        {
-            return;
-        }
-
-        await Vectors.DisposeAsync().ConfigureAwait(false);
-        if (_redis is not null)
-        {
-            await _redis.DisposeAsync().ConfigureAwait(false);
-        }
-
-        ClearSqlitePools();
-    }
-
-    private void ClearSqlitePools()
-    {
-        if (_clearSqlitePools)
-        {
-            SqliteConnection.ClearAllPools();
+            throw new ArgumentException("WrappingKey has to be 32 bytes.", nameof(WrappingKey));
         }
     }
 }
 
-/// <summary>Opens fingerprint, revision, audit, and vector stores for one chaos backend.</summary>
+/// <summary>Opens fingerprint, revision, audit, vector, subject, plan, and optional key stores for one chaos backend.</summary>
 public static class ChaosStoreFactory
 {
     public static async Task<ChaosStoreBundle> CreateAsync(ChaosStoreConfig config, CancellationToken ct = default)
@@ -189,22 +121,22 @@ public static class ChaosStoreFactory
 
         SqliteChaosVectorSink? vectors = null;
         IConnectionMultiplexer? redis = null;
+        LocalWrappedKeyProvider? keys = null;
         try
         {
             vectors = new SqliteChaosVectorSink(config.VectorDbPath);
             ct.ThrowIfCancellationRequested();
-            var options = new RechunkOptions();
-            options.Store.LeaseDuration = config.ClaimLeaseDuration;
             return config.Backend switch
             {
-                ChaosStoreBackend.Sqlite => await OpenSqliteAsync(config, vectors, options, ct).ConfigureAwait(false),
-                ChaosStoreBackend.Redis => await OpenRedisAsync(config, vectors, options, mux => redis = mux, ct).ConfigureAwait(false),
-                ChaosStoreBackend.SqlServer => await OpenSqlServerAsync(config, vectors, options, ct).ConfigureAwait(false),
+                ChaosStoreBackend.Sqlite => await OpenSqliteAsync(config, vectors, opened => keys = opened, ct).ConfigureAwait(false),
+                ChaosStoreBackend.Redis => await OpenRedisAsync(config, vectors, mux => redis = mux, opened => keys = opened, ct).ConfigureAwait(false),
+                ChaosStoreBackend.SqlServer => await OpenSqlServerAsync(config, vectors, opened => keys = opened, ct).ConfigureAwait(false),
                 _ => throw new ArgumentOutOfRangeException(nameof(config), config.Backend, "Backend must be Sqlite, Redis, or SqlServer."),
             };
         }
         catch
         {
+            keys?.Dispose();
             if (vectors is not null)
             {
                 await vectors.DisposeAsync().ConfigureAwait(false);
@@ -225,27 +157,42 @@ public static class ChaosStoreFactory
     }
 
     private static async Task<ChaosStoreBundle> OpenSqliteAsync(
-        ChaosStoreConfig config, SqliteChaosVectorSink vectors, RechunkOptions options, CancellationToken ct)
+        ChaosStoreConfig config, SqliteChaosVectorSink vectors, Action<LocalWrappedKeyProvider?> capture, CancellationToken ct)
     {
         var connectionString = SqliteConnectionString(config.ConnectionString);
+        var keys = ChaosWrappedKeys.Open(config, connectionString, redis: null, redisPrefix: null);
+        capture(keys);
+        var options = StoreOptions(config, keys);
         var fingerprints = new BackedFingerprintStore(new SqliteFingerprintBackend(connectionString), options);
         var revisions = new SqliteRevisionStore(connectionString);
         var audit = new SqliteAuditLog(connectionString);
         await WarmRevisionsAsync(revisions, ct).ConfigureAwait(false);
-        return new ChaosStoreBundle(config, fingerprints, revisions, vectors, audit, null, null, clearSqlitePools: true);
+        return new ChaosStoreBundle(
+            config,
+            fingerprints,
+            revisions,
+            vectors,
+            audit,
+            new SqliteDeadLetterStore(connectionString),
+            new SqliteSubjectIndex(connectionString),
+            new SqliteErasurePlanStore(connectionString),
+            keys,
+            null,
+            null,
+            clearSqlitePools: true);
     }
 
     private static async Task<ChaosStoreBundle> OpenRedisAsync(
         ChaosStoreConfig config,
         SqliteChaosVectorSink vectors,
-        RechunkOptions options,
-        Action<IConnectionMultiplexer> capture,
+        Action<IConnectionMultiplexer> captureRedis,
+        Action<LocalWrappedKeyProvider?> captureKeys,
         CancellationToken ct)
     {
         var parsed = ConfigurationOptions.Parse(config.ConnectionString);
         parsed.AbortOnConnectFail = true;
         var redis = await ConnectionMultiplexer.ConnectAsync(parsed).ConfigureAwait(false);
-        capture(redis);
+        captureRedis(redis);
         ct.ThrowIfCancellationRequested();
         if (!redis.IsConnected)
         {
@@ -254,19 +201,56 @@ public static class ChaosStoreFactory
 
         var prefix = config.KeyPrefix ?? "rechunk-chaos-" + Guid.NewGuid().ToString("N");
         var storage = new RedisStorageOptions { Configuration = config.ConnectionString, KeyPrefix = prefix };
+        var keys = ChaosWrappedKeys.Open(config, sqliteConnectionString: string.Empty, redis, prefix);
+        captureKeys(keys);
+        var options = StoreOptions(config, keys);
         var fingerprints = new BackedFingerprintStore(new RedisFingerprintBackend(redis, storage), options);
         return new ChaosStoreBundle(
-            config, fingerprints, new RedisRevisionStore(redis, storage), vectors, new RedisAuditLog(redis, storage), prefix, redis, false);
+            config,
+            fingerprints,
+            new RedisRevisionStore(redis, storage),
+            vectors,
+            new RedisAuditLog(redis, storage),
+            new RedisDeadLetterStore(redis, storage),
+            new RedisSubjectIndex(redis, storage),
+            new RedisErasurePlanStore(redis, storage),
+            keys,
+            prefix,
+            redis,
+            clearSqlitePools: false);
     }
 
     private static async Task<ChaosStoreBundle> OpenSqlServerAsync(
-        ChaosStoreConfig config, SqliteChaosVectorSink vectors, RechunkOptions options, CancellationToken ct)
+        ChaosStoreConfig config, SqliteChaosVectorSink vectors, Action<LocalWrappedKeyProvider?> capture, CancellationToken ct)
     {
         var storage = new SqlServerStorageOptions { ConnectionString = config.ConnectionString };
+        var keys = ChaosWrappedKeys.Open(config, sqliteConnectionString: string.Empty, redis: null, redisPrefix: null);
+        capture(keys);
+        var options = StoreOptions(config, keys);
         var fingerprints = new BackedFingerprintStore(new SqlServerFingerprintBackend(storage), options);
         var revisions = new SqlServerRevisionStore(storage);
         await WarmRevisionsAsync(revisions, ct).ConfigureAwait(false);
-        return new ChaosStoreBundle(config, fingerprints, revisions, vectors, new SqlServerAuditLog(storage), null, null, false);
+        return new ChaosStoreBundle(
+            config,
+            fingerprints,
+            revisions,
+            vectors,
+            new SqlServerAuditLog(storage),
+            new SqlServerDeadLetterStore(storage),
+            new SqlServerSubjectIndex(storage),
+            new SqlServerErasurePlanStore(storage),
+            keys,
+            null,
+            null,
+            clearSqlitePools: false);
+    }
+
+    private static RechunkOptions StoreOptions(ChaosStoreConfig config, LocalWrappedKeyProvider? keys)
+    {
+        var options = new RechunkOptions();
+        options.Store.LeaseDuration = config.ClaimLeaseDuration;
+        options.KeyProvider = keys;
+        return options;
     }
 
     // The first revision read creates the tables, so a bad path or login fails here instead of in a worker.
@@ -276,7 +260,7 @@ public static class ChaosStoreFactory
         await revisions.GetAsync("chaos", new DocumentId("init"), ct).ConfigureAwait(false);
     }
 
-    private static string SqliteConnectionString(string connectionString)
+    internal static string SqliteConnectionString(string connectionString)
     {
         var value = connectionString.Trim();
         if (value.Contains('=', StringComparison.Ordinal))
