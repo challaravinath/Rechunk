@@ -147,6 +147,10 @@ public sealed class ChaosStoreFactoryTests : IDisposable
             Assert.Equal(ChaosStoreBackend.Sqlite, bundle.Config.Backend);
             Assert.Equal(TimeSpan.FromSeconds(2), bundle.ClaimLeaseDuration);
             Assert.Null(bundle.KeyPrefix);
+            Assert.Null(bundle.Keys);
+            Assert.NotNull(bundle.Subjects);
+            Assert.NotNull(bundle.Plans);
+            Assert.NotNull(bundle.DeadLetters);
 
             var claim = await bundle.Fingerprints.ClaimAsync(
                 new ClaimRequest("docs", chunk, hash, "worker-1", bundle.ClaimLeaseDuration));
