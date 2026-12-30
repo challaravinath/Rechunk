@@ -76,6 +76,11 @@ public static class WorkerCommand
         RunProgress progress,
         CancellationToken ct)
     {
+        if (options.Workload == WorkerWorkloads.NearDuplicates)
+        {
+            return await NearDuplicateWorkload.RunAsync(options, output, ct).ConfigureAwait(false);
+        }
+
         var schedule = FaultSchedule.Generate(options.Schedule);
         var holder = "chaos-worker-" + options.WorkerIndex.ToString(CultureInfo.InvariantCulture);
         await using var bundle = await ChaosStoreFactory.CreateAsync(options.Store, ct).ConfigureAwait(false);

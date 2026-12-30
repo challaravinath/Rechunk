@@ -67,6 +67,6 @@ public static class Program
         output.WriteLine("Worker flags: --backend --connection-env --vector-db");
         output.WriteLine("  --key-prefix (required for redis) --lease-ms --scope --worker-index");
         output.WriteLine("  --seed --workers --operations --kills --max-delay-ms --allowed-kinds");
-        output.WriteLine("  --start-operation");
+        output.WriteLine("  --start-operation --workload");
     }
 }

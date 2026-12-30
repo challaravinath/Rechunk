@@ -2,6 +2,16 @@ using System.Globalization;
 
 namespace Rechunk.Chaos;
 
+/// <summary>Named worker workloads. Documents is the default crash-and-ingest path.</summary>
+public static class WorkerWorkloads
+{
+    public const string Documents = "documents";
+    public const string NearDuplicates = "near-duplicates";
+
+    public static bool IsKnown(string? workload) =>
+        workload is Documents or NearDuplicates;
+}
+
 /// <summary>Typed inputs for one chaos worker. The parent turns the same values back into arguments.</summary>
 public sealed record WorkerCommandOptions
 {
@@ -20,6 +30,9 @@ public sealed record WorkerCommandOptions
 
     /// <summary>Environment variable that holds the connection string. Null means the default name.</summary>
     public string? ConnectionEnvironmentVariable { get; init; }
+
+    /// <summary>documents keeps the original ingest path. near-duplicates races cluster variants.</summary>
+    public string Workload { get; init; } = WorkerWorkloads.Documents;
 }
 
 /// <summary>Reads and writes the worker CLI flags so the parent and the child share one shape.</summary>
@@ -29,7 +42,7 @@ public static class WorkerArguments
     {
         "--backend", "--connection", "--connection-env", "--vector-db", "--key-prefix", "--lease-ms",
         "--scope", "--worker-index", "--seed", "--workers", "--operations", "--kills", "--max-delay-ms",
-        "--allowed-kinds", "--start-operation",
+        "--allowed-kinds", "--start-operation", "--workload",
     };
 
     /// <summary>Reads typed options from CLI arguments. Throws when a required value is missing or invalid.</summary>
@@ -80,6 +93,7 @@ public static class WorkerArguments
             StartOperation = OptionalInt(values, "--start-operation") ?? 0,
             Scope = Optional(values, "--scope") ?? WorkerDocuments.DefaultScope,
             ConnectionEnvironmentVariable = connectionEnv,
+            Workload = Optional(values, "--workload") ?? WorkerWorkloads.Documents,
         };
         Validate(options);
         return options;
@@ -105,6 +119,11 @@ public static class WorkerArguments
             "--start-operation", options.StartOperation.ToString(CultureInfo.InvariantCulture),
             "--scope", options.Scope,
         };
+        if (!string.Equals(options.Workload, WorkerWorkloads.Documents, StringComparison.Ordinal))
+        {
+            args.Add("--workload");
+            args.Add(options.Workload);
+        }
         if (options.Store.KeyPrefix is { } prefix)
         {
             args.Add("--key-prefix");
@@ -151,6 +170,24 @@ public static class WorkerArguments
         if (options.ConnectionEnvironmentVariable is not null && string.IsNullOrWhiteSpace(options.ConnectionEnvironmentVariable))
         {
             throw new ArgumentException("connection-env can not be blank.");
+        }
+
+        if (!WorkerWorkloads.IsKnown(options.Workload))
+        {
+            throw new ArgumentException("workload must be documents or near-duplicates.");
+        }
+
+        if (options.Workload == WorkerWorkloads.NearDuplicates)
+        {
+            if (options.Schedule.KillCount != 0 || options.Schedule.MaxDelayMs != 0)
+            {
+                throw new ArgumentException("near-duplicates does not take kills or delays.");
+            }
+
+            if (options.Schedule.WorkerCount > NearDuplicateWorkload.MaxVariants)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), "near-duplicates allows at most " + NearDuplicateWorkload.MaxVariants + " workers.");
+            }
         }
 
         _ = FaultSchedule.Generate(options.Schedule);
