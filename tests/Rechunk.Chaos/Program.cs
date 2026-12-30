@@ -43,6 +43,11 @@ public static class Program
             return 0;
         }
 
+        if (args[0] == WorkerCommand.Name)
+        {
+            return WorkerCommand.Execute(args, output, error);
+        }
+
         error.WriteLine($"Unknown arguments: {string.Join(' ', args)}");
         return 1;
     }
@@ -52,7 +57,16 @@ public static class Program
         output.WriteLine("Rechunk chaos runner");
         output.WriteLine();
         output.WriteLine("Usage: Rechunk.Chaos --help");
+        output.WriteLine("       Rechunk.Chaos --worker [flags]");
         output.WriteLine();
         output.WriteLine("  --help, -h    Show this usage.");
+        output.WriteLine("  --echo TEXT   Write TEXT and exit.");
+        output.WriteLine("  --sleep-ms N  Write ready, wait, then write done.");
+        output.WriteLine("  --worker      Ingest this worker's documents and apply its faults.");
+        output.WriteLine();
+        output.WriteLine("Worker flags: --backend --connection-env --vector-db");
+        output.WriteLine("  --key-prefix (required for redis) --lease-ms --scope --worker-index");
+        output.WriteLine("  --seed --workers --operations --kills --max-delay-ms --allowed-kinds");
+        output.WriteLine("  --start-operation");
     }
 }
