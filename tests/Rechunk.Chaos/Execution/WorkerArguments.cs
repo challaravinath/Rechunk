@@ -7,9 +7,11 @@ public static class WorkerWorkloads
 {
     public const string Documents = "documents";
     public const string NearDuplicates = "near-duplicates";
+    public const string Erase = "erase";
+    public const string IngestFrozen = "ingest-frozen";
 
     public static bool IsKnown(string? workload) =>
-        workload is Documents or NearDuplicates;
+        workload is Documents or NearDuplicates or Erase or IngestFrozen;
 }
 
 /// <summary>Typed inputs for one chaos worker. The parent turns the same values back into arguments.</summary>
@@ -31,7 +33,10 @@ public sealed record WorkerCommandOptions
     /// <summary>Environment variable that holds the connection string. Null means the default name.</summary>
     public string? ConnectionEnvironmentVariable { get; init; }
 
-    /// <summary>documents keeps the original ingest path. near-duplicates races cluster variants.</summary>
+    /// <summary>Environment variable that holds the wrapping key as hex. Null means the default name.</summary>
+    public string? WrappingKeyEnvironmentVariable { get; init; }
+
+    /// <summary>documents keeps the original ingest path. near-duplicates races cluster variants. erase and ingest-frozen run the erasure race.</summary>
     public string Workload { get; init; } = WorkerWorkloads.Documents;
 }
 
@@ -42,7 +47,7 @@ public static class WorkerArguments
     {
         "--backend", "--connection", "--connection-env", "--vector-db", "--key-prefix", "--lease-ms",
         "--scope", "--worker-index", "--seed", "--workers", "--operations", "--kills", "--max-delay-ms",
-        "--allowed-kinds", "--start-operation", "--workload",
+        "--allowed-kinds", "--start-operation", "--workload", "--wrapping-key-env",
     };
 
     /// <summary>Reads typed options from CLI arguments. Throws when a required value is missing or invalid.</summary>
@@ -70,6 +75,8 @@ public static class WorkerArguments
         }
 
         var leaseMs = OptionalInt(values, "--lease-ms") ?? (int)ChaosStoreConfig.DefaultClaimLeaseDuration.TotalMilliseconds;
+        var wrappingEnv = Optional(values, "--wrapping-key-env");
+        var wrappingKey = WorkerWrappingKey.Read(wrappingEnv, environment);
         var options = new WorkerCommandOptions
         {
             Store = new ChaosStoreConfig
@@ -79,6 +86,7 @@ public static class WorkerArguments
                 VectorDbPath = Require(values, "--vector-db"),
                 KeyPrefix = Optional(values, "--key-prefix"),
                 ClaimLeaseDuration = TimeSpan.FromMilliseconds(leaseMs),
+                WrappingKey = wrappingKey,
             },
             WorkerIndex = RequireInt(values, "--worker-index"),
             Schedule = new FaultScheduleOptions
@@ -93,6 +101,7 @@ public static class WorkerArguments
             StartOperation = OptionalInt(values, "--start-operation") ?? 0,
             Scope = Optional(values, "--scope") ?? WorkerDocuments.DefaultScope,
             ConnectionEnvironmentVariable = connectionEnv,
+            WrappingKeyEnvironmentVariable = wrappingEnv,
             Workload = Optional(values, "--workload") ?? WorkerWorkloads.Documents,
         };
         Validate(options);
@@ -124,6 +133,13 @@ public static class WorkerArguments
             args.Add("--workload");
             args.Add(options.Workload);
         }
+
+        if (options.Store.WrappingKey is not null)
+        {
+            args.Add("--wrapping-key-env");
+            args.Add(WorkerWrappingKey.EnvironmentName(options.Store, options.WrappingKeyEnvironmentVariable)!);
+        }
+
         if (options.Store.KeyPrefix is { } prefix)
         {
             args.Add("--key-prefix");
@@ -172,9 +188,14 @@ public static class WorkerArguments
             throw new ArgumentException("connection-env can not be blank.");
         }
 
+        if (options.WrappingKeyEnvironmentVariable is not null && string.IsNullOrWhiteSpace(options.WrappingKeyEnvironmentVariable))
+        {
+            throw new ArgumentException("wrapping-key-env can not be blank.");
+        }
+
         if (!WorkerWorkloads.IsKnown(options.Workload))
         {
-            throw new ArgumentException("workload must be documents or near-duplicates.");
+            throw new ArgumentException("workload must be documents, near-duplicates, erase, or ingest-frozen.");
         }
 
         if (options.Workload == WorkerWorkloads.NearDuplicates)
@@ -189,6 +210,8 @@ public static class WorkerArguments
                 throw new ArgumentOutOfRangeException(nameof(options), "near-duplicates allows at most " + NearDuplicateWorkload.MaxVariants + " workers.");
             }
         }
+
+        ErasureWorkload.Validate(options);
 
         _ = FaultSchedule.Generate(options.Schedule);
     }
@@ -260,6 +283,15 @@ public static class WorkerArguments
             ? parsed
             : throw new ArgumentException(flag + " needs an integer.");
 
+    private static string BackendName(ChaosStoreBackend backend) => backend switch
+    {
+        ChaosStoreBackend.Sqlite => "sqlite",
+        ChaosStoreBackend.Redis => "redis",
+        ChaosStoreBackend.SqlServer => "sqlserver",
+        _ => throw new ArgumentOutOfRangeException(nameof(backend), "Backend must be Sqlite, Redis, or SqlServer."),
+    };
+
+    /// <summary>Reads allowed-kinds. Null means the schedule default.</summary>
     private static IReadOnlyList<FaultKind>? ParseKinds(string? text)
     {
         if (text is null)
@@ -286,12 +318,4 @@ public static class WorkerArguments
 
         return kinds;
     }
-
-    private static string BackendName(ChaosStoreBackend backend) => backend switch
-    {
-        ChaosStoreBackend.Sqlite => "sqlite",
-        ChaosStoreBackend.Redis => "redis",
-        ChaosStoreBackend.SqlServer => "sqlserver",
-        _ => throw new ArgumentOutOfRangeException(nameof(backend), "Backend must be Sqlite, Redis, or SqlServer."),
-    };
 }
