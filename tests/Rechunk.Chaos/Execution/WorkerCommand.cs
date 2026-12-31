@@ -81,6 +81,11 @@ public static class WorkerCommand
             return await NearDuplicateWorkload.RunAsync(options, output, ct).ConfigureAwait(false);
         }
 
+        if (options.Workload is WorkerWorkloads.Erase or WorkerWorkloads.IngestFrozen)
+        {
+            return await RunErasureWorkloadAsync(options, output, runtime, ct).ConfigureAwait(false);
+        }
+
         var schedule = FaultSchedule.Generate(options.Schedule);
         var holder = "chaos-worker-" + options.WorkerIndex.ToString(CultureInfo.InvariantCulture);
         await using var bundle = await ChaosStoreFactory.CreateAsync(options.Store, ct).ConfigureAwait(false);
@@ -159,6 +164,55 @@ public static class WorkerCommand
                 + " operation=" + operation.ToString(CultureInfo.InvariantCulture)
                 + " status=" + result.Status
                 + " embedded=" + result.Embedded.ToString(CultureInfo.InvariantCulture));
+        }
+
+        Write(output, DonePrefix
+            + " worker=" + options.WorkerIndex.ToString(CultureInfo.InvariantCulture)
+            + " completed=" + completed.ToString(CultureInfo.InvariantCulture)
+            + " fired=" + fired.ToString(CultureInfo.InvariantCulture)
+            + " skipped=" + skipped.ToString(CultureInfo.InvariantCulture));
+        return 0;
+    }
+
+    private static async Task<int> RunErasureWorkloadAsync(
+        WorkerCommandOptions options,
+        TextWriter output,
+        WorkerRuntime runtime,
+        CancellationToken ct)
+    {
+        var schedule = FaultSchedule.Generate(options.Schedule);
+        await using var bundle = await ChaosStoreFactory.CreateAsync(options.Store, ct).ConfigureAwait(false);
+        if (bundle.Keys is null)
+        {
+            throw new InvalidOperationException("Erasure needs a wrapping key so the scope key survives a process kill.");
+        }
+
+        await bundle.Keys.GetRequiredAsync(options.Scope, ct).ConfigureAwait(false);
+        var pipeline = ErasureWorkload.BuildPipeline(bundle);
+        var tracker = ErasureWorkload.BuildTracker(bundle, pipeline);
+        Write(output, StartPrefix
+            + " worker=" + options.WorkerIndex.ToString(CultureInfo.InvariantCulture)
+            + " start=" + options.StartOperation.ToString(CultureInfo.InvariantCulture)
+            + " operations=" + options.Schedule.OperationsPerWorker.ToString(CultureInfo.InvariantCulture));
+
+        int completed;
+        int fired;
+        int skipped;
+        if (options.Workload == WorkerWorkloads.Erase)
+        {
+            (completed, fired, skipped) = await ErasureWorkload.RunEraseAsync(
+                options, bundle, tracker, schedule, output, runtime, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var status = await ErasureWorkload.RunFrozenIngestAsync(options, tracker, bundle.Vectors, ct).ConfigureAwait(false);
+            Write(output, OperationPrefix
+                + " worker=" + options.WorkerIndex.ToString(CultureInfo.InvariantCulture)
+                + " operation=0 status=" + status
+                + " embedded=0");
+            completed = 1;
+            fired = 0;
+            skipped = 0;
         }
 
         Write(output, DonePrefix

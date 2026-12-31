@@ -166,12 +166,13 @@ public static class ChaosWorkerRun
             StartOperation = start,
             Scope = options.Scope,
             ConnectionEnvironmentVariable = WorkerCommandOptions.DefaultConnectionEnvironmentVariable,
+            WrappingKeyEnvironmentVariable = WorkerWrappingKey.EnvironmentName(options.Store, null),
             Workload = options.Workload,
         };
         return supervisor.Start(WorkerStartOptions.ForChaosBinary(
             assembly,
             WorkerArguments.ToArguments(workerOptions),
-            new Dictionary<string, string> { [WorkerCommandOptions.DefaultConnectionEnvironmentVariable] = options.Store.ConnectionString }));
+            WorkerWrappingKey.ProcessEnvironment(options.Store)));
     }
 
     private static async Task<string> ReadLineAsync(
