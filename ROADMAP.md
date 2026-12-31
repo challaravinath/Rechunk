@@ -59,18 +59,19 @@ Batch claim, commit and band lookup on memory, SQLite, Redis and SQL Server. Mem
 - Container clock skew tests proving leases expire by the store clock rather than worker wall clocks.
 - Mid-run HMAC key rotation verifying that earlier receipts still validate.
 
-### 0.6.2 Seeded fault injection and stale-citation proof
-- Deterministic seeded fault-injection harness for claims, leases, and erasure.
+### 0.6.2 Fault injection for claims, leases and erasure, and stale-citation proof
+- Fault injection for claims, leases and erasure. The seeded `FaultSchedule` in `tests/Rechunk.Chaos/`, which is part of 0.6.0, already schedules kills and delays around the vector upsert, so this step adds faults on claims, leases and erasure.
 - Real-data stale-citation prevention proof and answer-quality check so dedup and masking do not quietly hurt retrieval.
 
 ### 0.6.3 Multi-subject erasure and full-store PII scan
-- Real-data Enron multi-subject erasure proof.
+- Multi-subject erasure proof on synthetic overlapping documents, where several subjects share some documents and each has documents of their own.
 - Extends the 0.6.0 audit-log PII check with Gretel labelled spans scanned across the stores as well as the audit log.
 
 ### 0.7.0 Live vector stores and retention
 - Sinks for Azure AI Search, pgvector, and Qdrant tested against live containers.
 - Deletion checks assert stored counts (Qdrant point count, pgvector row count) alongside re-querying so deleted vectors are gone from storage, not only filtered from search.
 - Retention by purpose: every chunk carries a purpose and an expiry, and a sweeper erases expired chunks with receipts.
+- The Microsoft.Extensions.VectorData sink and the storage-level deletion checks are also the groundwork for agent memory in 1.0.0.
 
 ### 0.8.0 Sidecar server and webhook security
 - Docker Rechunk.Server exposing the same core over HTTP with authentication.
@@ -80,9 +81,19 @@ Batch claim, commit and band lookup on memory, SQLite, Redis and SQL Server. Mem
 - Python client and adapters for LangChain and LlamaIndex with end-to-end tests covering safe, idempotent plan, delete, and confirm retries.
 
 ### 1.0.0 Agent memory and stable release
-- The same write path for memories that agents save, starting with Semantic Kernel and Microsoft Agent Framework, then an MCP server.
+- Governance for vector-backed agent memory, through Microsoft.Extensions.VectorData and Microsoft Agent Framework context providers. A memory stored in a vector collection is treated like a chunk: it goes through the same write path, is linked to its subjects in the subject index, and is erased by subject with the existing erasure plans, across the registered memory collections. The stores stay the ones Rechunk already has.
+- The receipt is signed with the existing key provider and lists what was removed, what is still pending, and what is not covered, such as copies written outside the registered paths.
+- The guarantees, in short: no memory linked to an erased subject is left in a covered collection, memories of other subjects stay, a plan that stopped resumes and finishes, and the receipt matches what was done. Each one gets a chaos proof run before the tag, like the versions before it.
+- An MCP server, so an agent or a host can ask for an access report or an erasure.
+- The notes behind this scope, what I read and what I found, are in [docs/research/agent-memory-erasure.md](docs/research/agent-memory-erasure.md).
 - Stable public API, full XML docs, and stable stored formats.
 - Security sign-off: written threat model review, automated dependency scanning, a published software bill of materials (SBOM), and an external security review.
+
+### 1.x Agent memory, later parts
+These are possible after 1.0.0. Each one goes ahead only if it still fits Rechunk's model when I get there.
+
+- Rebuilding shared derived items, such as a summary built from more than one person's data. Rechunk would record which memories came from which, remove a derived item that belongs only to the erased subject, and ask a function the host supplies to rebuild one that is shared. Rechunk would not summarize anything itself.
+- Adapters for memory engines that are not plain vector collections, such as Agent Memory for .NET and Mem0 through its API. The receipt would say what the engine itself keeps.
 
 ## Running through every version
 
@@ -95,7 +106,7 @@ These are part of every step, not a later phase.
 
 ## Not planned
 
-A vector database, a chunker, a consent or request portal, or a general PII vault. Rechunk works with those rather than replacing them.
+A vector database, a chunker, a consent or request portal, or a general PII vault. Also extracting memories, summarizing, ranking, or retrieving them. Rechunk works with those, and with memory engines, rather than replacing them.
 
 ## Versions
 
